@@ -71,9 +71,16 @@ logging.basicConfig(
 )
 log = logging.getLogger("membot")
 
+# Where this server WRITES: its log, saved cartridges, mempacks, sync files. Unset, that is beside the code,
+# as it always was. Set MEMBOT_DATA_DIR when the code is a read-only copy (for example one deployed for an
+# account that does not own it): the code directory is then only read, and cartridges that ship with it are
+# still found there.
+DATA_DIR = os.environ.get("MEMBOT_DATA_DIR", "").strip() or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(DATA_DIR, exist_ok=True)
+
 # Also log to file for post-mortem debugging
 _file_handler = logging.FileHandler(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "membot.log"),
+    os.path.join(DATA_DIR, "membot.log"),
     mode="w",
     encoding="utf-8",
 )
@@ -83,8 +90,12 @@ log.addHandler(_file_handler)
 # --- Config ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CARTRIDGE_DIRS = [
-    os.path.join(BASE_DIR, "cartridges"),
+    os.path.join(DATA_DIR, "cartridges"),
+    os.path.join(DATA_DIR, "data"),
+] + ([] if os.path.realpath(DATA_DIR) == os.path.realpath(BASE_DIR) else [
+    os.path.join(BASE_DIR, "cartridges"),      # shipped with a read-only code copy; read, never written
     os.path.join(BASE_DIR, "data"),
+]) + [
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "webgpu", "cartridges"),
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "cartridges"),
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "self_contained_cart_test"),
@@ -96,7 +107,7 @@ CARTRIDGE_DIRS = [
 # Mempack storage: per-user writable carts at cartridges/users/<owner_id>/<name>.cart.npz.
 # Walked recursively by find_mempacks() (separate from find_cartridges which only does
 # top-level CARTRIDGE_DIRS). Mempack storage.
-MEMPACK_BASE_DIR = os.path.join(BASE_DIR, "cartridges", "users")
+MEMPACK_BASE_DIR = os.path.join(DATA_DIR, "cartridges", "users")
 # UUID format pattern for owner_id directory names (defense in depth — Supabase UUIDs).
 _UUID_RE = re.compile(r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
 HAMMING_BLEND = 0.3           # 70% cosine + 30% sign_zero Hamming (replaces physics L2)
@@ -2159,7 +2170,7 @@ async def rest_sync(request: Request) -> JSONResponse:
             return JSONResponse({"status": "ok", "appended": 0}, headers=_write_cors_headers(request))
 
         # Ensure cartridges directory exists
-        cart_dir = os.path.join(BASE_DIR, "cartridges")
+        cart_dir = os.path.join(DATA_DIR, "cartridges")
         os.makedirs(cart_dir, exist_ok=True)
 
         sync_file = os.path.join(cart_dir, f"heartbeat_{machine}.jsonl")
@@ -5992,7 +6003,7 @@ def save_cartridge(name: str = "", session_id: str = "") -> str:
     except ValueError as e:
         return str(e)
 
-    save_dir = os.path.join(BASE_DIR, "cartridges")
+    save_dir = os.path.join(DATA_DIR, "cartridges")
     os.makedirs(save_dir, exist_ok=True)
 
     save_path = os.path.join(save_dir, f"{save_name}.cart.npz")
@@ -8995,7 +9006,7 @@ if __name__ == "__main__":
         matching = [c for c in carts if cart_name.lower() in c["name"].lower()]
         if not matching:
             log.info(f"Cartridge '{cart_name}' not found — creating empty cartridge")
-            save_dir = os.path.join(BASE_DIR, "cartridges")
+            save_dir = os.path.join(DATA_DIR, "cartridges")
             os.makedirs(save_dir, exist_ok=True)
             empty_path = os.path.join(save_dir, f"{cart_name}.cart.npz")
             empty_emb = np.zeros((0, 768), dtype=np.float32)
