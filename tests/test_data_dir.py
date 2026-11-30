@@ -33,15 +33,15 @@ sys.path.insert(0, %r)
 import membot_server as m
 logs = [h.baseFilename for h in m.log.handlers if isinstance(h, logging.FileHandler)]
 print(json.dumps({"DATA_DIR": m.DATA_DIR, "BASE_DIR": m.BASE_DIR, "CARTRIDGE_DIRS": m.CARTRIDGE_DIRS,
-                  "MEMPACK_BASE_DIR": m.MEMPACK_BASE_DIR, "logs": logs}))
+                  "MEMPACK_BASE_DIR": m.MEMPACK_BASE_DIR, "MEMPACK_CACHE_DIR": m.MEMPACK_CACHE_DIR, "logs": logs}))
 """ % _MEMBOT_DIR
 
 
-def probe(**env_overrides):
+def probe(cwd=_MEMBOT_DIR, **env_overrides):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MEMBOT_")}
     env.update(env_overrides)
     r = subprocess.run([sys.executable, "-c", PROBE], env=env, capture_output=True, text=True,
-                       cwd=_MEMBOT_DIR, timeout=300)
+                       cwd=cwd, timeout=300)
     if r.returncode != 0:
         raise SystemExit(f"probe failed rc={r.returncode}\n{r.stderr[-2000:]}")
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -57,6 +57,8 @@ check("1. unset: the data directory is the code directory", d["DATA_DIR"] == _ME
 check("1b. unset: the first two cartridge directories are the code's own, listed once",
       d["CARTRIDGE_DIRS"][:2] == [j(_MEMBOT_DIR, "cartridges"), j(_MEMBOT_DIR, "data")]
       and d["CARTRIDGE_DIRS"].count(j(_MEMBOT_DIR, "cartridges")) == 1, str(d["CARTRIDGE_DIRS"][:4]))
+check("1d. unset: the mempack cache is where it always was",
+      d["MEMPACK_CACHE_DIR"] == j("/tmp", "mempack_cache"), d["MEMPACK_CACHE_DIR"])
 check("1c. unset: mempacks and the log are beside the code",
       d["MEMPACK_BASE_DIR"] == j(_MEMBOT_DIR, "cartridges", "users") and d["logs"] == [j(_MEMBOT_DIR, "membot.log")],
       f"{d['MEMPACK_BASE_DIR']} {d['logs']}")
@@ -80,6 +82,18 @@ with tempfile.TemporaryDirectory() as t:
           d["CARTRIDGE_DIRS"][:4] == [j(data, "cartridges"), j(data, "data"),
                                       j(_MEMBOT_DIR, "cartridges"), j(_MEMBOT_DIR, "data")],
           str(d["CARTRIDGE_DIRS"][:4]))
+
+    # 2e. The mempack cache is under the data directory, closed to other accounts, not the machine-wide /tmp one.
+    cache = j(data, "mempack_cache")
+    check("2e. set: the mempack cache is under it, mode 0700",
+          d["MEMPACK_CACHE_DIR"] == cache and (os.stat(cache).st_mode & 0o777) == 0o700,
+          f"{d['MEMPACK_CACHE_DIR']} {oct(os.stat(cache).st_mode & 0o777) if os.path.isdir(cache) else 'missing'}")
+
+    # 2f. A relative value is made absolute from where the server was started.
+    d = probe(cwd=t, MEMBOT_DATA_DIR="rel/state")
+    check("2f. relative: made absolute from the starting directory",
+          d["DATA_DIR"] == j(os.path.realpath(t), "rel", "state") or d["DATA_DIR"] == j(t, "rel", "state"),
+          str(d["DATA_DIR"]))
 
     # 3. Blank counts as unset.
     d = probe(MEMBOT_DATA_DIR="  ")
