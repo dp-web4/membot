@@ -578,9 +578,34 @@ def init_gpu():
 # closed to other accounts: /tmp/mempack_cache is one path for every server on the machine, so a second
 # account's server could read what the first cached and could write nothing of its own there (legion on
 # membot #15). Unset, it is where it always was.
+def _private_dir(path):
+    """Make `path` a directory only this account can enter, or refuse to start.
+
+    makedirs(mode=0o700, exist_ok=True) leaves a directory that is already there as it is, so one made
+    earlier with wider permissions would stay open to other accounts. A real directory this account owns
+    is closed to 0700 here. A link, something that is not a directory, or a directory owned by another
+    account is refused and left untouched: it may be someone else's data.
+    """
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise RuntimeError(f"{path} must be a real directory, not a link or a file ({e.strerror}); "
+                           f"move it aside or name another MEMBOT_DATA_DIR") from None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid():
+            raise RuntimeError(f"{path} is owned by uid {st.st_uid}, not by this account (uid {os.geteuid()}); "
+                               f"it is left as it is. Move it aside or name another MEMBOT_DATA_DIR")
+        if st.st_mode & 0o777 != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+    return path
+
+
 if _DATA_DIR_SET:
-    MEMPACK_CACHE_DIR = os.path.join(DATA_DIR, "mempack_cache")
-    os.makedirs(MEMPACK_CACHE_DIR, mode=0o700, exist_ok=True)
+    MEMPACK_CACHE_DIR = _private_dir(os.path.join(DATA_DIR, "mempack_cache"))
 else:
     MEMPACK_CACHE_DIR = os.path.join("/tmp", "mempack_cache")
     os.makedirs(MEMPACK_CACHE_DIR, exist_ok=True)
