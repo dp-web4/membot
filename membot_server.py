@@ -71,9 +71,19 @@ logging.basicConfig(
 )
 log = logging.getLogger("membot")
 
+# Where this server WRITES: its log, saved cartridges, mempacks, sync files. Unset, that is beside the code,
+# as it always was. Set MEMBOT_DATA_DIR when the code is a read-only copy (for example one deployed for an
+# account that does not own it): the code directory is then only read, and cartridges that ship with it are
+# still found there.
+# A relative value is taken from where the server was started, once, here: it does not move with a later chdir.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_DATA_DIR_SET = bool(os.environ.get("MEMBOT_DATA_DIR", "").strip())
+DATA_DIR = os.path.abspath(os.environ["MEMBOT_DATA_DIR"].strip()) if _DATA_DIR_SET else BASE_DIR
+os.makedirs(DATA_DIR, exist_ok=True)
+
 # Also log to file for post-mortem debugging
 _file_handler = logging.FileHandler(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "membot.log"),
+    os.path.join(DATA_DIR, "membot.log"),
     mode="w",
     encoding="utf-8",
 )
@@ -81,10 +91,13 @@ _file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%H:%M
 log.addHandler(_file_handler)
 
 # --- Config ---
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CARTRIDGE_DIRS = [
-    os.path.join(BASE_DIR, "cartridges"),
+    os.path.join(DATA_DIR, "cartridges"),
+    os.path.join(DATA_DIR, "data"),
+] + ([] if os.path.realpath(DATA_DIR) == os.path.realpath(BASE_DIR) else [
+    os.path.join(BASE_DIR, "cartridges"),      # shipped with a read-only code copy; read, never written
     os.path.join(BASE_DIR, "data"),
+]) + [
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "webgpu", "cartridges"),
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "cartridges"),
     os.path.join(BASE_DIR, "..", "vector-benchmark-demo", "cuda", "self_contained_cart_test"),
@@ -96,7 +109,7 @@ CARTRIDGE_DIRS = [
 # Mempack storage: per-user writable carts at cartridges/users/<owner_id>/<name>.cart.npz.
 # Walked recursively by find_mempacks() (separate from find_cartridges which only does
 # top-level CARTRIDGE_DIRS). Mempack storage.
-MEMPACK_BASE_DIR = os.path.join(BASE_DIR, "cartridges", "users")
+MEMPACK_BASE_DIR = os.path.join(DATA_DIR, "cartridges", "users")
 # UUID format pattern for owner_id directory names (defense in depth — Supabase UUIDs).
 _UUID_RE = re.compile(r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
 HAMMING_BLEND = 0.3           # 70% cosine + 30% sign_zero Hamming (replaces physics L2)
@@ -561,8 +574,41 @@ def init_gpu():
 
 # Local cache for Mempack blobs fetched from Supabase Storage.
 # Files are downloaded on mount and overwritten on subsequent mounts.
-MEMPACK_CACHE_DIR = os.path.join("/tmp", "mempack_cache")
-os.makedirs(MEMPACK_CACHE_DIR, exist_ok=True)
+# The mempack cache holds users' cartridge contents. With MEMBOT_DATA_DIR set it is under that directory and
+# closed to other accounts: /tmp/mempack_cache is one path for every server on the machine, so a second
+# account's server could read what the first cached and could write nothing of its own there (legion on
+# membot #15). Unset, it is where it always was.
+def _private_dir(path):
+    """Make `path` a directory only this account can enter, or refuse to start.
+
+    makedirs(mode=0o700, exist_ok=True) leaves a directory that is already there as it is, so one made
+    earlier with wider permissions would stay open to other accounts. A real directory this account owns
+    is closed to 0700 here. A link, something that is not a directory, or a directory owned by another
+    account is refused and left untouched: it may be someone else's data.
+    """
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise RuntimeError(f"{path} must be a real directory, not a link or a file ({e.strerror}); "
+                           f"move it aside or name another MEMBOT_DATA_DIR") from None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid():
+            raise RuntimeError(f"{path} is owned by uid {st.st_uid}, not by this account (uid {os.geteuid()}); "
+                               f"it is left as it is. Move it aside or name another MEMBOT_DATA_DIR")
+        if st.st_mode & 0o777 != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+    return path
+
+
+if _DATA_DIR_SET:
+    MEMPACK_CACHE_DIR = _private_dir(os.path.join(DATA_DIR, "mempack_cache"))
+else:
+    MEMPACK_CACHE_DIR = os.path.join("/tmp", "mempack_cache")
+    os.makedirs(MEMPACK_CACHE_DIR, exist_ok=True)
 
 
 def _supabase_available() -> bool:
@@ -2159,7 +2205,7 @@ async def rest_sync(request: Request) -> JSONResponse:
             return JSONResponse({"status": "ok", "appended": 0}, headers=_write_cors_headers(request))
 
         # Ensure cartridges directory exists
-        cart_dir = os.path.join(BASE_DIR, "cartridges")
+        cart_dir = os.path.join(DATA_DIR, "cartridges")
         os.makedirs(cart_dir, exist_ok=True)
 
         sync_file = os.path.join(cart_dir, f"heartbeat_{machine}.jsonl")
@@ -5992,7 +6038,7 @@ def save_cartridge(name: str = "", session_id: str = "") -> str:
     except ValueError as e:
         return str(e)
 
-    save_dir = os.path.join(BASE_DIR, "cartridges")
+    save_dir = os.path.join(DATA_DIR, "cartridges")
     os.makedirs(save_dir, exist_ok=True)
 
     save_path = os.path.join(save_dir, f"{save_name}.cart.npz")
@@ -8995,7 +9041,7 @@ if __name__ == "__main__":
         matching = [c for c in carts if cart_name.lower() in c["name"].lower()]
         if not matching:
             log.info(f"Cartridge '{cart_name}' not found — creating empty cartridge")
-            save_dir = os.path.join(BASE_DIR, "cartridges")
+            save_dir = os.path.join(DATA_DIR, "cartridges")
             os.makedirs(save_dir, exist_ok=True)
             empty_path = os.path.join(save_dir, f"{cart_name}.cart.npz")
             empty_emb = np.zeros((0, 768), dtype=np.float32)

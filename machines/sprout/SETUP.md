@@ -145,3 +145,21 @@ Ollama swaps models in/out of GPU memory on demand — embedding requests briefl
 | Search returns wrong results | Mixed embedding backends | Rebuild cartridge on same machine you'll search on |
 | `MemoryMax exceeded` | Cartridge too large | Reduce max_entries or use smaller cartridge |
 | Port 8000 already in use | Stale process | `pkill -f membot_server && sudo systemctl restart membot-sprout` |
+
+## Loopback bind (2026-11-28)
+
+The installed unit, `/etc/systemd/system/membot-sprout.service`, passes no `--host`, so membot binds its default
+`0.0.0.0`. Sprout has no host firewall, which means the seat's **writable** snarc cartridge on `:8000` answered on
+the home LAN. Its only client is snarc's membot-bridge on this machine (`MEMBOT_URL` defaults to
+`http://localhost:8000`, and `localhost` resolves to `127.0.0.1` here).
+
+Fix: `machines/sprout/install-loopback.sh` installs `loopback.conf` as a drop-in, restarts the service, and checks
+that the listener is `127.0.0.1:8000`. It exits non-zero if any check fails. The undo line is in the script header.
+
+**Edit the drop-in, not the unit.** `loopback.conf` clears and re-states the whole `ExecStart`, including
+`--mount snarc-fe40ebf513f8`. A later change to `ExecStart` in the base unit is silently overridden while the drop-in
+is installed. Change the argv in `loopback.conf` and re-run the install script.
+
+**Out of date:** `membot-sprout.service` in this directory names `User=sprout` and `/home/sprout`. No `sprout`
+account exists on Sprout, and the unit actually installed runs as dp from `/home/dp/ai-workspace/membot/venv`.
+Read it as history, not as a description of this machine.
