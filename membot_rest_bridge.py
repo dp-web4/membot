@@ -28,13 +28,28 @@ import membot_server as mb
 _default_session = "snarc-bridge"
 
 
+def _tool(name):
+    """The plain function behind an @mcp.tool(). fastmcp 2.12-2.x returns a FunctionTool
+    (not callable; the function is on .fn), 3.2 returns the function itself, so calling
+    mb.<tool>(...) directly works on one host and throws on every request on another
+    (found upstream by Waving Cat, 2026-12-06). Resolve through .fn, fall back to the object."""
+    obj = getattr(mb, name)
+    fn = getattr(obj, "fn", None)
+    if callable(fn):
+        return fn
+    if callable(obj):
+        return obj
+    raise TypeError(f"membot tool {name!r} is neither callable nor has a callable .fn "
+                    f"({type(obj).__name__})")
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(length)) if length else {}
 
         if self.path == '/store':
-            result = mb.memory_store(
+            result = _tool("memory_store")(
                 content=body.get('content', ''),
                 tags=body.get('tags', ''),
                 session_id=_default_session,
@@ -42,7 +57,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._json({'ok': 'Stored' in result, 'msg': result})
 
         elif self.path == '/search':
-            result = mb.memory_search(
+            result = _tool("memory_search")(
                 query=body.get('query', ''),
                 top_k=body.get('top_k', 5),
                 verbose=body.get('verbose', False),
@@ -51,14 +66,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'raw': result})
 
         elif self.path == '/mount':
-            result = mb.mount_cartridge(
+            result = _tool("mount_cartridge")(
                 name=body.get('name', ''),
                 session_id=_default_session,
             )
             self._json({'ok': 'Mounted' in result, 'msg': result})
 
         elif self.path == '/save':
-            result = mb.save_cartridge(session_id=_default_session)
+            result = _tool("save_cartridge")(session_id=_default_session)
             self._json({'ok': 'Saved' in result, 'msg': result})
 
         else:
@@ -66,7 +81,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/status':
-            result = mb.get_status(session_id=_default_session)
+            result = _tool("get_status")(session_id=_default_session)
             self._json({'ok': True, 'raw': result})
         else:
             self._json({'error': 'unknown endpoint'}, 404)
