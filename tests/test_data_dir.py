@@ -74,7 +74,7 @@ check("1b. unset: the first two cartridge directories are the code's own, listed
       d["CARTRIDGE_DIRS"][:2] == [j(_MEMBOT_DIR, "cartridges"), j(_MEMBOT_DIR, "data")]
       and d["CARTRIDGE_DIRS"].count(j(_MEMBOT_DIR, "cartridges")) == 1, str(d["CARTRIDGE_DIRS"][:4]))
 check("1d. unset: the mempack cache is where it always was",
-      d["MEMPACK_CACHE_DIR"] == j("/tmp", "mempack_cache"), d["MEMPACK_CACHE_DIR"])
+      d["MEMPACK_CACHE_DIR"] == j(tempfile.gettempdir(), "mempack_cache"), d["MEMPACK_CACHE_DIR"])
 check("1c. unset: mempacks and the log are beside the code",
       d["MEMPACK_BASE_DIR"] == j(_MEMBOT_DIR, "cartridges", "users") and d["logs"] == [j(_MEMBOT_DIR, "membot.log")],
       f"{d['MEMPACK_BASE_DIR']} {d['logs']}")

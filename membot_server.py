@@ -60,6 +60,7 @@ import logging
 import argparse
 import collections
 import math
+import tempfile
 import numpy as np
 
 # --- Logging (stderr only — stdout is reserved for MCP JSON-RPC) ---
@@ -613,7 +614,9 @@ def _private_dir(path):
 if _DATA_DIR_SET:
     MEMPACK_CACHE_DIR = _private_dir(os.path.join(DATA_DIR, "mempack_cache"))
 else:
-    MEMPACK_CACHE_DIR = os.path.join("/tmp", "mempack_cache")
+    # The system temp folder: /tmp on Linux, %TEMP% on Windows. It is shared by every account on the machine
+    # and cleared on reboot, which is why seats should set MEMBOT_DATA_DIR.
+    MEMPACK_CACHE_DIR = os.path.join(tempfile.gettempdir(), "mempack_cache")
     os.makedirs(MEMPACK_CACHE_DIR, exist_ok=True)
 
 
