@@ -60,6 +60,7 @@ import logging
 import argparse
 import collections
 import math
+import tempfile
 import numpy as np
 
 # --- Logging (stderr only — stdout is reserved for MCP JSON-RPC) ---
@@ -585,8 +586,14 @@ def _private_dir(path):
     earlier with wider permissions would stay open to other accounts. A real directory this account owns
     is closed to 0700 here. A link, something that is not a directory, or a directory owned by another
     account is refused and left untouched: it may be someone else's data.
+
+    On Windows os.geteuid, os.O_DIRECTORY and os.fchmod do not exist, so the checks below would raise
+    AttributeError before protecting anything. There %TEMP% or a named MEMBOT_DATA_DIR is already
+    per-account, and the directory is returned once it exists (Waving Cat, project-you-apps/membot 1c5f319).
     """
     os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return path        # no POSIX modes; %TEMP% or a named DATA_DIR is already per-account
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
@@ -607,7 +614,9 @@ def _private_dir(path):
 if _DATA_DIR_SET:
     MEMPACK_CACHE_DIR = _private_dir(os.path.join(DATA_DIR, "mempack_cache"))
 else:
-    MEMPACK_CACHE_DIR = os.path.join("/tmp", "mempack_cache")
+    # The system temp folder: /tmp on Linux, %TEMP% on Windows. It is shared by every account on the machine
+    # and cleared on reboot, which is why seats should set MEMBOT_DATA_DIR.
+    MEMPACK_CACHE_DIR = os.path.join(tempfile.gettempdir(), "mempack_cache")
     os.makedirs(MEMPACK_CACHE_DIR, exist_ok=True)
 
 
@@ -9081,6 +9090,18 @@ if __name__ == "__main__":
             log.info("Public server mode: write operations blocked")
 
     if args.transport == "stdio":
-        mcp.run(transport="stdio")
+        # show_banner=False is not cosmetic. fastmcp prints a Rich banner when stdio starts. Rich looks at
+        # what stderr is and, on Windows, may use its legacy renderer, which drives the Win32 console API.
+        # A client that hands the child a handle that is not a real console makes that write fail with
+        # OSError errno 22, and the server dies before answering `initialize`: the client shows no Membot
+        # tools and no error. (run_stdio_async -> log_server_banner -> console.print -> rich
+        # legacy_windows_render -> LegacyWindowsTerm.write_text.) The banner goes to stderr, so the
+        # protocol channel was never corrupted; this was a crash, and it depends on the parent's handle,
+        # which is why it fails for some clients and not others. A test harness that supplies its own
+        # pipes does not reach the Win32 path, so a piped smoke test passes either way.
+        # Scoped to stdio: there the client is a program and a banner has no reader. On HTTP a person
+        # may be watching the terminal, and it stays.
+        # Found and fixed by Andy Grossberg and Claude (Waving Cat), project-you-apps/membot 8ec0344.
+        mcp.run(transport="stdio", show_banner=False)
     else:
         mcp.run(transport=args.transport, host=args.host, port=args.port)
