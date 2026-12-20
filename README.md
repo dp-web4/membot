@@ -125,6 +125,16 @@ python membot_server.py --transport http --port 8000 --writable
 
 **HTTP mode**: Streamable HTTP on `http://{host}:{port}/mcp`. Any MCP client can connect remotely. Includes rate limiting (60 req/min per IP) and optional API key auth via `MEMBOT_API_KEY` environment variable.
 
+### Where Membot writes: `MEMBOT_DATA_DIR`
+
+Set `MEMBOT_DATA_DIR` wherever Membot runs. The log, saved cartridges, mempacks, sync files and the mempack cache then go under that directory, and the code directory is only read, so the code can be a read-only copy owned by another account. Cartridges that ship beside the code are still found. A relative value is resolved once, from the directory the server starts in.
+
+Without it, everything except the mempack cache is written beside the code, and the mempack cache sits in the system temp folder (`/tmp/mempack_cache` on Linux, `%TEMP%\mempack_cache` on Windows). That folder is shared by every account on the machine and cleared on reboot. The cache is a download cache from Supabase, so a reboot only costs re-downloads; the sharing is the real reason to set the variable. With `MEMBOT_DATA_DIR` set, the cache is `<MEMBOT_DATA_DIR>/mempack_cache`, closed to other accounts (mode 0700 on Linux and macOS), and the server refuses to start if a link, a file, or a directory owned by another account is in its place (on Linux and macOS; on Windows only a file is refused).
+
+```bash
+MEMBOT_DATA_DIR="$HOME/.local/share/membot" python membot_server.py --transport http --port 8000 --writable
+```
+
 ### Multi-Session Support
 
 Membot supports multiple concurrent sessions. Each session has its own mounted cartridge and independent state, so multiple agents can use the same server without stomping on each other.
