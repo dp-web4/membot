@@ -226,8 +226,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             result = _tool('get_status')(session_id=_default_session)
             # ⭐ WHICH PROGRAM AND WHICH BUILD, and here it matters more than on the
             # MCP server. This bridge is a SECOND server in the same directory with
-            # none of that one's protections: no authentication, unconditionally
-            # writable, one shared session id for every caller. On 2026-11-14 it was
+            # no authentication, opt-in writes and one shared session. It was
             # found on two fleet seats bound to all interfaces because the loopback
             # default had been applied to membot_server.py and nobody looked here.
             # ⇒ role="rest-bridge" is how a caller or a sweep tells the two apart
@@ -284,21 +283,9 @@ if __name__ == '__main__':
     # another file passes trivially. A check matching one pattern in one file, read as
     # covering the behaviour.
     #
-    # Why this is worse here than on the server, and why the posture differs:
-    #   - No auth exists. MEMBOT_API_KEY cannot help: the middleware that enforces it
-    #     is a FastMCP protocol hook, and this bridge calls the tool functions
-    #     in-process, so the key is never consulted.
-    #   - Always writable. _server_config defaults to read_only=False and this entry
-    #     point never runs the main() that would set it from --writable. /store and
-    #     /save therefore work regardless of any flag.
-    #   - No caller identity. _default_session is a constant, so every caller shares
-    #     one session.
-    # => On the server, exposure can be made safe by requiring a key. Here there is
-    #    nothing to require, so exposure has to be refused instead. Staged: warn now,
-    #    refuse from 2026-11-18, so fleet units can add --host first.
-    #
-    # 2026-12-30 (fork): the promised 11-18 refusal never landed upstream (at 9529e10
-    # it still only warned). It lands here, and --writable replaces "always writable".
+    # The bridge calls tools in-process, outside the MCP authentication middleware.
+    # Callers share a session. Require loopback even in read-only mode.
+    # The bridge sets its own write policy from --writable below.
     bind_loopback = mb._bind_is_loopback(args.host)
     if not bind_loopback:
         print(f"REFUSED: --host {args.host} is not loopback. This bridge has no "

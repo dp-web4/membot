@@ -86,10 +86,7 @@ extension**, so it always sends an `Origin`. The allow-list is what keeps it wor
 what closes the no-preflight path for everyone else. ⓘ Measured 2026-11-17: all five Heartbeat
 write call sites already send `Content-Type: application/json`, so the 415 cost us nothing.
 
-⛔ **Still open, and not fixed by this:** `membot_rest_bridge.py` has no CORS code and runs
-`json.loads` on any body, so the same simple request writes through it — and it has been reachable
-from the LAN, not just from a page on the host. ⇒ The decision stands to **deprecate the bridge
-rather than patch it.**
+The separate REST bridge has its own request checks. See the bridge defaults below.
 
 **Verified by** `tests/test_cors_write_gate.py` — 23 checks against a running server, covering all
 five arms on every gated route, the preflight behaviour in both directions, that reads are
@@ -97,32 +94,22 @@ unaffected, and Heartbeat's exact headers.
 
 ---
 
-## ⛔ `membot_rest_bridge.py` is a second server, and it is not the one above
+## REST bridge defaults in the dp-web4 fork
 
-It runs alongside the MCP server, serves `POST /store`, `/search`, `/mount`, `/save` and
-`GET /status`, and **none of the protections on this page apply to it.**
+`membot_rest_bridge.py` runs separately from the MCP server. It calls tools
+in-process. **It has no authentication**, even when `MEMBOT_API_KEY` is set.
+All callers share the same session. Use it only on a trusted local machine.
 
-- **It has no authentication, and `MEMBOT_API_KEY` cannot give it any.** The middleware that
-  enforces the key is a FastMCP protocol hook; the bridge calls the tool functions in-process,
-  so the key is never consulted.
-- **It is always writable.** `--writable` is a flag on the *server*, and the bridge never runs
-  the code that reads it, so `/store` and `/save` work regardless.
-- **It has no caller identity.** The session id is a constant, so every caller shares one
-  session.
+- The bridge binds to `127.0.0.1` by default and refuses non-loopback binds (exit 2).
+- It consults `readonly_gate.refusal()` before each tool call. By default,
+  `/store` and `/save` return 403. To allow writes, start the bridge with
+  `--writable`. This applies to every caller sharing that session.
+- Every request requires a loopback Host. POST requests require
+  `Content-Type: application/json` and no Origin header.
+- Check `GET /status` for the current service identity and write setting.
 
-⇒ **Run it on loopback.** As of 2026-11-14 that is the default; from **2026-11-18** a
-non-loopback bind is refused rather than warned about. If you need it reachable, put a proxy in
-front that does the authentication this program does not.
-
-✅ **dp-web4 fork, 2026-12-30: the first two bullets above are closed here** (upstream at
-`9529e10` still has them, and its promised 11-18 refusal had not landed):
-- the bridge asks `readonly_gate.refusal()` before every tool call, and is **read-only unless
-  started with `--writable`**, so `/store` and `/save` answer 403 by default;
-- a non-loopback `--host` **exits 2** instead of warning;
-- every request must carry a loopback `Host` (DNS rebinding), and every POST must be
-  `application/json` with no `Origin` (415 / 403), the same simple-request close as the server.
-Still true: no authentication and one shared session. Verified by `tests/test_rest_bridge_gate.py`,
-which fails 11 of 14 against the bridge before this change.
+Upstream at `9529e10` still warned on non-loopback binds and allowed writes
+by default. See `tests/test_rest_bridge_gate.py` for the fork’s regression tests.
 
 ⚠ **Check your own units for it:** `ss -ltn '( sport = :8001 )'`. It was found on two fleet
 seats on 2026-11-14 binding all interfaces, because the 2026-10-18 loopback default was applied
@@ -193,6 +180,8 @@ Both servers now report a `service` block, so **a port can be identified rather 
 curl -s localhost:8000/api/status | jq .service     # the MCP server
 curl -s localhost:8001/status     | jq .service     # the REST bridge
 ```
+
+Historical example from a writable bridge (the fork now defaults to read-only):
 
 ```json
 {"name": "membot", "role": "rest-bridge", "code_digest": "b5c7e81c43d46fc1",
