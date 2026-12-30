@@ -2631,7 +2631,7 @@ async def rest_store(request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok", "result": result}, headers=_cors_headers())
     except Exception as e:
         log.error(f"REST /api/store error: {e}")
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers(request, write=True))
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers())
 
 
 def _coverage(search_status: str, cartridge=None, searched=0, returned=0) -> dict:
@@ -3857,7 +3857,7 @@ async def rest_sync(request: Request) -> JSONResponse:
                 status_code=403, headers=_cors_headers())
 
         if not exchanges:
-            return JSONResponse({"status": "ok", "appended": 0}, headers=_cors_headers(request, write=True))
+            return JSONResponse({"status": "ok", "appended": 0}, headers=_cors_headers())
 
         # ⛔ Was os.path.join(BASE_DIR, "cartridges") -- the folder beside this file rather than
         #   the folder this instance was scoped to. The 2026-12-07 write audit found it here;
@@ -3887,10 +3887,10 @@ async def rest_sync(request: Request) -> JSONResponse:
             "appended": appended,
             "file": f"heartbeat_{machine}.jsonl",
             "file_size": file_size,
-        }, headers=_cors_headers(request, write=True))
+        }, headers=_cors_headers())
     except Exception as e:
         log.error(f"REST /api/sync error: {e}")
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers(request, write=True))
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers())
 
 
 @mcp.custom_route("/api/cartridges", methods=["GET", "OPTIONS"])
@@ -4019,7 +4019,7 @@ async def rest_mount(request: Request) -> JSONResponse:
         data = await request.json()
         name = data.get("name", "")
         if not name:
-            return JSONResponse({"status": "error", "error": "name required"}, status_code=400, headers=_cors_headers(request, write=True))
+            return JSONResponse({"status": "error", "error": "name required"}, status_code=400, headers=_cors_headers())
 
         # Identify caller via JWT (cookie or Bearer). None for anonymous.
         # Still needed separately below for Mempack scoping, which keys on the user
@@ -4084,7 +4084,7 @@ async def rest_mount(request: Request) -> JSONResponse:
         return JSONResponse(payload, status_code=code, headers=_cors_headers())
     except Exception as e:
         log.error(f"REST /api/mount error: {e}")
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers(request, write=True))
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers())
 
 
 @mcp.custom_route("/api/passage", methods=["GET", "OPTIONS"])
@@ -4275,7 +4275,7 @@ async def rest_save(request: Request) -> JSONResponse:
         return JSONResponse(payload, status_code=code, headers=_cors_headers())
     except Exception as e:
         log.error(f"REST /api/save error: {e}")
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers(request, write=True))
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=500, headers=_cors_headers())
 
 
 # ===========================================================================
@@ -9783,7 +9783,7 @@ def memory_store(content: str, tags: str = "", session_id: str = "") -> str:
     surface has an atomic multi-pattern contract.
 
     Args:
-        content: Text content to memorize
+        content: Text content to memorize (max MAX_TEXT_LENGTH chars, default 10,000)
         tags: Optional metadata tags (prepended to stored text)
         session_id: Session identifier (uses default session if empty)
     """
