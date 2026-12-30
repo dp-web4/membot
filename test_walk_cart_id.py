@@ -158,26 +158,39 @@ try:
     # A (the in-process caller) mounted `seamtest` above. B is a network client: it can
     # only reach the @mcp.tool wrapper, which has no cart_id parameter at all.
     import inspect
+    # fastmcp 2.x: the tool is a FunctionTool with the function on .fn; 4.x: the function.
+    _walk_tool = getattr(m.walk_associate, "fn", m.walk_associate)
     check("the MCP walk_associate tool takes no cart_id",
-          "cart_id" not in inspect.signature(m.walk_associate).parameters,
-          list(inspect.signature(m.walk_associate).parameters))
+          "cart_id" not in inspect.signature(_walk_tool).parameters,
+          list(inspect.signature(_walk_tool).parameters))
     b_sid = "caller-b"
     m._sessions.pop(b_sid, None)
     try:
-        out = m.walk_associate("alpha", session_id=b_sid, cart_id="seamtest")
+        out = _walk_tool("alpha", session_id=b_sid, cart_id="seamtest")
     except TypeError as e:
         out = f"TypeError: {e}"
     check("B gets none of A's passage text", not any(t in out for t in TEXTS), out[:300])
     check("B's answer does not carry A's mount name", "seamtest" not in out, out[:300])
     # And through the MCP layer itself, the way a network client calls it.
-    if hasattr(m.mcp, "call_tool"):
+    # An in-memory MCP client: the same wire path on fastmcp 2.x (no FastMCP.call_tool)
+    # and 4.x, so the check runs on both instead of skipping on one.
+    _wire_ok = True
+    try:
         import asyncio
+        from fastmcp import Client as _McpClient
+
+        async def _wire_call():
+            async with _McpClient(m.mcp) as c:
+                return await c.call_tool(
+                    "walk_associate", {"query": "alpha", "session_id": b_sid, "cart_id": "seamtest"})
         try:
-            res = asyncio.run(m.mcp.call_tool(
-                "walk_associate", {"query": "alpha", "session_id": b_sid, "cart_id": "seamtest"}))
-            wire = repr(res)
+            wire = repr(asyncio.run(_wire_call()))
         except Exception as e:                     # refused at validation: also fine
             wire = f"{type(e).__name__}: {e}"
+    except ImportError as e:
+        _wire_ok = False
+        wire = f"no fastmcp.Client: {e}"
+    if _wire_ok:
         check("over MCP, B gets none of A's passage text", not any(t in wire for t in TEXTS), wire[:300])
         # B supplied the id itself, so a validation error that echoes B's input discloses
         # nothing. What B must not learn is anything of A's it did not send: the cart's
@@ -186,7 +199,7 @@ try:
         check("over MCP, the cart_id argument is refused, not silently honoured",
               "unexpected_keyword_argument" in wire or "Unexpected keyword" in wire, wire[:300])
     else:
-        check("FastMCP call_tool reachable for the wire-level check", False, "no mcp.call_tool")
+        check("an MCP client reachable for the wire-level check", False, wire)
 
     print("\n9 - a pooled-cart walk logs cart_id, not the query text")
     import logging
