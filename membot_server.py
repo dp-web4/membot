@@ -4056,15 +4056,6 @@ async def rest_mount(request: Request) -> JSONResponse:
             _create_empty_cartridge(name)
             created = True
 
-        # auto_create (opt-in): mount refuses a missing cartridge, dead-ending new-project
-        # onboarding over REST. If asked and the server is writable, initialize an empty knowledge
-        # cart in CARTRIDGE_DIRS[0] so the mount succeeds. Opt-in so a typo doesn't silently spawn
-        # a cart; per-user Mempack auto-creation is out of scope here. (Kimi friction #2, 2026-07-21.)
-        created = False
-        if bool(data.get("auto_create", False)) and not _server_config.get("read_only") and not _cartridge_exists(name):
-            _create_empty_cartridge(name)
-            created = True
-
         _call = getattr(mount_cartridge, 'fn', mount_cartridge)
         # ⛔ The seat must be carried, not just passed. Handed in as `session_id`
         # alone it is refused inside the tool as a reserved-namespace claim and the
@@ -9851,8 +9842,6 @@ def memory_store(content: str, tags: str = "", session_id: str = "") -> str:
     except seal.SealRefusal as r:
         return f"Refused: {r.message}"
 
-    pieces = [content] if is_mempack else _chunk_for_store(content)
-    n_pieces = len(pieces)
     # ⭐ CHUNK-ON-STORE (dp-web4 fork #12, re-applied onto upstream's body in the 2026-12-29
     #   port). A long local memory is split with the cartridge builder's own splitter, so
     #   recall ranks the relevant section rather than one embedding over a whole note.
