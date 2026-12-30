@@ -151,6 +151,12 @@ class TestBrowserCannotWrite(Base):
         self.assertEqual(self.b.req("POST", "/store", b"[1]")[0], 400)
         self.assertEqual(CALLS, [])
 
+    def test_negative_content_length_does_not_stall(self):
+        # rfile.read(-1) reads to EOF: the client waits for a reply, the server for
+        # EOF, and req() times out after 10 s. Clamped to 0 it answers at once.
+        code, _ = self.b.req("POST", "/search", b"", {"Content-Length": "-1"})
+        self.assertEqual(code, 200)
+
 
 class TestNonLoopbackBindRefused(unittest.TestCase):
     def test_exit_2_on_0000(self):

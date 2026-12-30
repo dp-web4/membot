@@ -1,6 +1,8 @@
 """
 Thin REST bridge for membot — exposes store/search/mount as plain HTTP POST.
-Used by SNARC's membot-bridge.ts experiment. Runs alongside the MCP server.
+Written for SNARC's membot-bridge.ts experiment; SNARC moved to membot_server.py's
+:8000 /api/* on 2026-03-26 (snarc 6cb40ca), so this bridge has no known caller.
+Runs alongside the MCP server.
 
 Usage:
     .venv/bin/python membot_rest_bridge.py --port 8001             # read-only
@@ -37,7 +39,7 @@ def _tool(name):
     "TypeError: 'FunctionTool' object is not callable" before reaching any
     logic. This is pre-existing and version-driven -- an older fastmcp returned
     the bare function, so the code was correct when written and stopped being
-    correct without anyone touching it. SNARC's membot-bridge.ts talks to this.
+    correct without anyone touching it.
 
     Resolving through .fn with a fallback keeps it working under both, so the
     bridge does not break again on the next fastmcp bump in either direction.
@@ -95,8 +97,7 @@ _read_only = True
 _ENDPOINT_TOOL = {
     '/store': 'memory_store', '/search': 'memory_search',
     '/mount': 'mount_cartridge', '/save': 'save_cartridge',
-    '/status': 'get_status',
-}
+}  # GET /status is served by do_GET and is not a POST endpoint
 
 
 def _gate(tool):
@@ -157,7 +158,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._json({'ok': False, 'refused': why}, 403)
             return
         try:
-            length = int(self.headers.get('Content-Length', 0))
+            # max(0, ...): rfile.read(-1) reads to EOF and stalls this single-threaded server
+            length = max(0, int(self.headers.get('Content-Length', 0)))
             body = json.loads(self.rfile.read(length)) if length else {}
         except (ValueError, TypeError):
             self._json({'ok': False, 'error': 'body is not JSON'}, 400)
