@@ -10,6 +10,9 @@ import numpy as np
 
 import membot_server as M
 
+# fastmcp 2.x returns a FunctionTool (function on .fn); 4.x returns the function itself.
+_store = getattr(M.memory_store, "fn", M.memory_store)
+
 
 def _embed(text, prefix="search_document"):
     h = hashlib.sha256(text.encode()).digest()
@@ -34,7 +37,7 @@ def test_short_store_is_one_byte_preserving_passage(monkeypatch):
     monkeypatch.setattr(M, "embed_text", _embed)
     sid, st = _fresh("short")
     text = "  exact short text\n"
-    out = M.memory_store(text, tags="note", session_id=sid)
+    out = _store(text, tags="note", session_id=sid)
     assert st["texts"] == ["[note] " + text]
     assert "(part " not in st["texts"][0]
     assert "idx:0" in out
@@ -45,7 +48,7 @@ def test_long_store_splits_into_consecutive_retrievable_passages(monkeypatch):
     monkeypatch.setattr(M, "embed_text", _embed)
     sid, st = _fresh("long")
     text = ("alpha beta gamma delta " * 350).strip()
-    out = M.memory_store(text, tags="memo", session_id=sid)
+    out = _store(text, tags="memo", session_id=sid)
     assert len(st["texts"]) > 1
     n = len(st["texts"])
     assert all(f"(part {i + 1}/{n}) " in st["texts"][i] for i in range(n))
@@ -58,7 +61,7 @@ def test_long_store_splits_into_consecutive_retrievable_passages(monkeypatch):
 def test_explicit_passage_break_wins_over_length(monkeypatch):
     monkeypatch.setattr(M, "embed_text", _embed)
     sid, st = _fresh("break")
-    out = M.memory_store("one\n---PASSAGE_BREAK---\ntwo", session_id=sid)
+    out = _store("one\n---PASSAGE_BREAK---\ntwo", session_id=sid)
     assert st["texts"] == ["(part 1/2) one", "(part 2/2) two"]
     assert "idx:0-1" in out
 
@@ -73,7 +76,7 @@ def test_embedding_failure_mutates_nothing(monkeypatch):
         return _embed(text, prefix)
     monkeypatch.setattr(M, "embed_text", fail_second)
     text = ("alpha beta gamma delta " * 350).strip()
-    out = M.memory_store(text, session_id=sid)
+    out = _store(text, session_id=sid)
     assert out.startswith("Store error:")
     assert st["texts"] == []
     assert st["embeddings"] is None
@@ -88,7 +91,7 @@ def test_capacity_preflight_stores_no_partial_entry(monkeypatch):
     old = M.MAX_ENTRIES
     M.MAX_ENTRIES = 1
     try:
-        out = M.memory_store(("a b c d " * 500).strip(), session_id=sid)
+        out = _store(("a b c d " * 500).strip(), session_id=sid)
     finally:
         M.MAX_ENTRIES = old
     assert "needs" in out and "passage" in out
@@ -100,10 +103,10 @@ def test_exact_duplicate_skips_and_partial_duplicate_refuses(monkeypatch):
     monkeypatch.setattr(M, "embed_text", _embed)
     sid, st = _fresh("dedup")
     text = ("red green blue yellow " * 350).strip()
-    first = M.memory_store(text, session_id=sid)
+    first = _store(text, session_id=sid)
     count = len(st["texts"])
     assert count > 1 and "Stored memory #" in first
-    assert M.memory_store(text, session_id=sid).startswith("Duplicate")
+    assert _store(text, session_id=sid).startswith("Duplicate")
     assert len(st["texts"]) == count
 
     # Simulate an incomplete prior group. Do not create a second partly duplicated group.
@@ -111,7 +114,7 @@ def test_exact_duplicate_skips_and_partial_duplicate_refuses(monkeypatch):
     st["embeddings"] = st["embeddings"][:-1]
     st["binary_corpus"] = st["binary_corpus"][:-1]
     before = list(st["texts"])
-    out = M.memory_store(text, session_id=sid)
+    out = _store(text, session_id=sid)
     assert out.startswith("Partial duplicate")
     assert st["texts"] == before
 
@@ -124,7 +127,7 @@ def test_mempack_keeps_one_pattern_per_call(monkeypatch):
 
     # Keep this test independent of Supabase availability/persistence.
     monkeypatch.setattr(M, "_supabase_available", lambda: False)
-    out = M.memory_store(text, session_id=sid)
+    out = _store(text, session_id=sid)
     assert len(st["texts"]) == 1
     assert st["texts"][0] == text
     assert "(part " not in st["texts"][0]

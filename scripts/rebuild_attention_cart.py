@@ -245,16 +245,23 @@ def main():
     # Re-run the rebuild_manifests script logic to update the manifest fingerprint
     print()
     print("Updating manifest fingerprint to match final cart...")
-    h = hashlib.sha256()
-    h.update(embeddings[0].tobytes())
-    h.update(embeddings[-1].tobytes())
-    h.update(str(len(entries)).encode())
-    final_fingerprint = h.hexdigest()[:16]
+    # ⛔⛔ WAS AN INLINE COPY of cart_io's v1 fingerprint (first + last
+    #   embedding + count, truncated to 64 bits, no passage text). One of SIX
+    #   implementations of one algorithm found on 2026-11-12. ⇒ Call the real one.
+    #   ⚠ This copy also lacked the len() guard, so it would IndexError on an
+    #   empty cart. Fixed incidentally by calling the function.
+    from cart_io import fingerprint_cart_file, FINGERPRINT_ALGO
+    # ⛔ v3 fingerprints the FILE, not the arrays this function happens to hold.
+    #   v2 covered embeddings and passages and left hippocampus, per_pattern_meta
+    #   and sign_bits unsealed -- all of which the loader reads. Passing a subset
+    #   is impossible here because the function takes a path.
+    final_fingerprint = fingerprint_cart_file(cart_path)
     manifest_path = cart_path.rsplit(".", 1)[0] + "_manifest.json"
     manifest = {
         "version": "mcp-v4",
         "count": len(entries),
         "has_hippocampus": True,
+        "fingerprint_algo": FINGERPRINT_ALGO,
         "fingerprint": final_fingerprint,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "rebuilt_by": "scripts/rebuild_attention_cart.py",

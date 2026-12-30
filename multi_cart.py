@@ -137,7 +137,9 @@ def mount(cart_path: str, cart_id: Optional[str] = None,
         exist, or (when verify_integrity=True) the manifest check fails
     """
     # Lazy import to avoid circular dependency
-    from membot_server import load_cartridge_safe, verify_manifest
+    # cart_io, NOT membot_server — importing the server here is what made MOUNT
+    # require fastmcp in the caller's interpreter (HUB, 2026-07-28).
+    from cart_io import LOADED_FP_KEY, load_cartridge_safe, verify_manifest
 
     if not os.path.exists(cart_path):
         raise ValueError(f"Cart path does not exist: {cart_path}")
@@ -157,7 +159,9 @@ def mount(cart_path: str, cart_id: Optional[str] = None,
     embeddings = data["embeddings"]
     texts = data["texts"]
 
-    ok, verify_msg = verify_manifest(cart_path, embeddings, len(texts))
+    ok, verify_msg = verify_manifest(cart_path, embeddings, len(texts),
+                                     texts=texts,
+                                     loaded_fingerprint=data.get(LOADED_FP_KEY))
     if not ok:
         if verify_integrity:
             raise ValueError(
@@ -169,6 +173,12 @@ def mount(cart_path: str, cart_id: Optional[str] = None,
                 f"[multi_cart] Cart '{cart_id}' integrity check FAILED ({verify_msg}) "
                 f"but verify_integrity=False — mounting anyway."
             )
+    # ⭐ GATE 2, the seal. ⛔ Unconditional: verify_integrity=False excuses a stale
+    #   manifest, not a broken seal.
+    import seal
+    seal_ok, seal_msg, _ = seal.mount_gate(cart_path, data.get(LOADED_FP_KEY))
+    if not seal_ok:
+        raise ValueError(f"Cart '{cart_id}': {seal_msg} Refusing to mount.")
 
     state = _new_cart_state()
     state["cart_id"] = cart_id
@@ -188,7 +198,17 @@ def mount(cart_path: str, cart_id: Optional[str] = None,
     if "sign_bits" in data and data["sign_bits"] is not None:
         state["binary_corpus"] = data["sign_bits"]
     elif state["has_embeddings"]:
-        state["binary_corpus"] = (embeddings > 0).astype(np.uint8)
+        # PACKED (N, 96) rather than one byte per bit. _hamming_scores below already
+        # reads the packed form (`is_packed = corpus_bin.shape[1] <= 96`) and
+        # imprint_with_meta already appends packed rows when the corpus is packed --
+        # only this derivation was still producing the 8x-larger unpacked form.
+        # ⚠ 96 bytes assumes 768 bits; anything else stays unpacked because the
+        # scorer hardcodes n_bits=768 for a packed corpus.
+        state["binary_corpus"] = (
+            np.packbits((embeddings > 0).astype(np.uint8), axis=1)
+            if embeddings.shape[1] == 768
+            else (embeddings > 0).astype(np.uint8)
+        )
     else:
         state["binary_corpus"] = None
 
@@ -382,6 +402,18 @@ def _search_one_cart(state: dict, query_emb: np.ndarray, query_text: str) -> lis
     candidate_k = min(max(40, 20), len(scores))
     candidate_idx = np.argsort(scores)[-candidate_k:][::-1]
 
+    # ⭐ Provenance, added 2026-11-19. `per_pattern_meta` was already LOADED into state
+    #   but never reached a search result, so /v1/search could say which file a passage
+    #   came from and multi_search could not. ⇒ Same shape of gap as the save path found
+    #   this morning: the data was present and the read was missing.
+    #
+    # ⚠ The length guard is not decoration. This array is indexed BY PASSAGE POSITION and
+    #   `local_addr` IS that position, so a short array would silently hand passage i the
+    #   provenance of some other passage. A cart with none, or with a short one, must
+    #   honestly return nothing rather than something plausible.
+    ppm = state.get("per_pattern_meta")
+    have_meta = isinstance(ppm, list) and len(ppm) == len(state["texts"])
+
     results = []
     for i in candidate_idx:
         i = int(i)
@@ -392,6 +424,7 @@ def _search_one_cart(state: dict, query_emb: np.ndarray, query_text: str) -> lis
         text_lower = text.lower()
         hits = sum(1 for kw in keywords if kw in text_lower)
         boost = min(hits * 0.03, 0.12)
+        meta = ppm[i] if have_meta and isinstance(ppm[i], dict) else {}
         results.append({
             "cart_id": state["cart_id"],
             "role": state["role"],
@@ -401,6 +434,12 @@ def _search_one_cart(state: dict, query_emb: np.ndarray, query_text: str) -> lis
             "ham_score": float(ham_scores[i]) if ham_scores is not None and i < len(ham_scores) else None,
             "kw_boost": boost,
             "text": text,
+            # ⇒ `source` is the bare filename, `source_path` carries whatever detail the
+            #   builder was configured to disclose. Both None when the cart has no
+            #   provenance, which is a FACT about the cart, not an error.
+            "source": meta.get("source"),
+            "source_path": meta.get("source_path"),
+            "page": meta.get("page"),
         })
     return results
 
@@ -454,7 +493,10 @@ def search(query: str, top_k: int = 10,
             scope_mode: which mode was used
             grouped_results: dict[cart_id → results] (only set for per_cart/diagnostic)
     """
-    from membot_server import embed_text
+    # embed.py, NOT membot_server — importing the server here is what made the
+    # read-only search path require fastmcp in the caller's interpreter (HUB,
+    # 2026-07-28: the documented mount failed on the publishing box itself).
+    from embed import embed_text
 
     if not _mounted_carts:
         return {
@@ -629,7 +671,8 @@ def unmount_all() -> int:
 # at runtime. It updates the in-memory state AND persists to disk.
 
 def imprint_with_meta(cart_id: str, text: str,
-                      per_pattern_meta: Optional[dict] = None) -> dict:
+                      per_pattern_meta: Optional[dict] = None,
+                      writer: str = "") -> dict:
     """Imprint a single new pattern into an already-mounted cart.
 
     Embeds the text via the existing embedding pipeline, appends it to the
@@ -653,7 +696,10 @@ def imprint_with_meta(cart_id: str, text: str,
     import os
     import zlib
     import hashlib
-    from membot_server import embed_text
+    # embed.py, NOT membot_server — importing the server here is what made the
+    # read-only search path require fastmcp in the caller's interpreter (HUB,
+    # 2026-07-28: the documented mount failed on the publishing box itself).
+    from embed import embed_text
 
     if cart_id not in _mounted_carts:
         raise ValueError(f"Cart {cart_id!r} is not mounted")
@@ -661,6 +707,10 @@ def imprint_with_meta(cart_id: str, text: str,
         raise ValueError("text cannot be empty")
 
     state = _mounted_carts[cart_id]
+    # ⛔ Refuse a sealed cart BEFORE the in-memory append, so a refusal leaves RAM and disk
+    #   agreeing. Raises seal.SealRefusal, a ValueError, which callers already report.
+    import seal
+    seal.refuse_if_sealed(state.get("cart_path"), "imprint")
     t0 = time.time()
 
     # 1. Embed the new text
@@ -699,7 +749,7 @@ def imprint_with_meta(cart_id: str, text: str,
 
     # 5. Persist to disk — re-save the cart with the new pattern.
     #    We use the same on-disk format the cart was loaded from.
-    _persist_cart(state, per_pattern_meta_addition=per_pattern_meta)
+    _persist_cart(state, per_pattern_meta_addition=per_pattern_meta, writer=writer)
 
     elapsed_ms = (time.time() - t0) * 1000
     log.info(
@@ -715,7 +765,8 @@ def imprint_with_meta(cart_id: str, text: str,
     }
 
 
-def _persist_cart(state: dict, per_pattern_meta_addition: Optional[dict] = None) -> None:
+def _persist_cart(state: dict, per_pattern_meta_addition: Optional[dict] = None,
+                  writer: str = "") -> None:
     """Re-save a mounted cart to disk after an in-memory mutation.
 
     Reads the existing on-disk cart to preserve fields we don't track in memory
@@ -737,6 +788,9 @@ def _persist_cart(state: dict, per_pattern_meta_addition: Optional[dict] = None)
             f"{state.get('cart_id')}; cannot persist"
         )
         return
+    # ⛔ Backstop: whoever called this, a sealed cart is not rewritten.
+    import seal
+    seal.refuse_if_sealed(cart_path, "persisting a change")
 
     # 1. Load the existing on-disk cart so we can preserve fields we don't have in memory
     existing = np.load(cart_path, allow_pickle=True)
@@ -778,17 +832,19 @@ def _persist_cart(state: dict, per_pattern_meta_addition: Optional[dict] = None)
         save_kwargs["version"] = existing["version"]
 
     # per_pattern_meta — load existing, append the new entry, re-encode
+    # ⛔⛔ WAS A ONE-ENCODING PARSER (JSON string only). Given the cart builder's 1-d
+    #   list-of-dicts form it failed, logged a warning, and padded with {} -- ERASING
+    #   every passage's provenance on any builder-made cart a Membox agent wrote to.
+    #   Found 2026-12-13. ⇒ The shared decoder handles every encoding in the wild.
     existing_meta_list: list = []
     if "per_pattern_meta" in existing_keys:
-        try:
-            raw = existing["per_pattern_meta"]
-            s = raw.item() if raw.ndim == 0 else str(raw)
-            parsed = json.loads(s)
-            if isinstance(parsed, list):
-                existing_meta_list = parsed
-        except Exception as e:
-            log.warning(f"[multi_cart] _persist_cart: could not parse existing per_pattern_meta: {e}")
-            existing_meta_list = []
+        from cart_io import decode_per_pattern_meta
+        decoded = decode_per_pattern_meta(existing["per_pattern_meta"])
+        if decoded is None:
+            log.warning("[multi_cart] _persist_cart: existing per_pattern_meta could not be "
+                        "decoded; new entries start from empty records")
+        else:
+            existing_meta_list = decoded
 
     # Pad existing meta list with empty dicts if it's shorter than the texts
     # (this handles the case where the cart has more patterns than meta entries)
@@ -802,25 +858,53 @@ def _persist_cart(state: dict, per_pattern_meta_addition: Optional[dict] = None)
     # Re-encode as JSON string in a 0-d object array (matches the Cart Builder format)
     save_kwargs["per_pattern_meta"] = np.array(json.dumps(existing_meta_list), dtype=object)
 
+    # ⛔⛔ KEEP EVERY MEMBER THIS FUNCTION DOES NOT RECOMPUTE. It used to keep only
+    #   hippocampus, pattern0 and version, so anything else in the cart -- including
+    #   `source_hashes`, the raw-file provenance create_cartridge stores INSIDE the cart
+    #   so a future seal covers it -- was silently dropped by the first Membox write.
+    #   Found 2026-12-13. Dropping is the dangerous default; keeping is the safe one.
+    for _k in existing_keys:
+        if _k not in save_kwargs:
+            save_kwargs[_k] = existing[_k]
+
     # 2. Atomically write the updated cart
     np.savez_compressed(cart_path, **save_kwargs)
 
     # 3. Rewrite the manifest with the new fingerprint and count
-    h = hashlib.sha256()
-    if len(state["embeddings"]) > 0:
-        h.update(state["embeddings"][0].tobytes())
-        h.update(state["embeddings"][-1].tobytes())
-    h.update(str(len(state["texts"])).encode())
-    fingerprint = h.hexdigest()[:16]
+    # ⛔⛔ WAS AN INLINE COPY of cart_io's v1 fingerprint (first + last
+    #   embedding + count, truncated to 64 bits, no passage text). One of SIX
+    #   implementations of one algorithm found on 2026-11-12. ⇒ Call the real one.
+    from cart_io import fingerprint_cart_file, FINGERPRINT_ALGO
+    # ⛔ v3 fingerprints the FILE, not the arrays this function happens to hold.
+    #   v2 covered embeddings and passages and left hippocampus, per_pattern_meta
+    #   and sign_bits unsealed -- all of which the loader reads. Passing a subset
+    #   is impossible here because the function takes a path.
+    fingerprint = fingerprint_cart_file(cart_path)
 
     manifest_path = cart_path.rsplit(".", 1)[0] + "_manifest.json"
     manifest = {
         "version": "mcp-v4",
         "count": len(state["texts"]),
         "has_hippocampus": "hippocampus" in existing_keys,
+        "fingerprint_algo": FINGERPRINT_ALGO,
         "fingerprint": fingerprint,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "rebuilt_by": "multi_cart.imprint_with_meta",
     }
+    # ⛔ Carry forward owner, briefing and draft history. Without this a Membox imprint
+    #   erased the owner of a cart made by create_cartridge (found 2026-12-13).
+    from cart_io import carry_forward_manifest
+    carry_forward_manifest(manifest_path, manifest)
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
+
+    # ⭐ No bypass: if create_cartridge made this cart, this write is its next draft.
+    #   Without it the draft chain broke and the next add_to_cartridge was refused as
+    #   "modified outside this tool" (found by a third-party test 2026-12-13).
+    try:
+        import cart_create
+        rec = cart_create.record_external_write(cart_path, writer, "membox_imprint")
+        if rec and rec.get("error"):
+            log.warning(f"[multi_cart] draft NOT recorded for {cart_path}: {rec['error']}")
+    except Exception as e:                                          # noqa: BLE001
+        log.warning(f"[multi_cart] draft NOT recorded for {cart_path}: {e}")

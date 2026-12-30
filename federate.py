@@ -192,8 +192,19 @@ def _content_signature(entry: dict) -> str:
 # =============================================================================
 
 def _machine_cart_path(fleet_dir: str, machine_id: str) -> str:
-    """Path to a machine's federated cart inside the fleet directory."""
-    machine_dir = os.path.join(fleet_dir, machine_id)
+    """Path to a machine's federated cart inside the fleet directory.
+
+    ⛔ (2026-12-28, found while fixing GitHub issue #13) `machine_id` comes from the caller and
+      was joined straight onto fleet_dir, so "../.." walked out of even a trusted fleet folder,
+      and an absolute machine_id replaced fleet_dir outright (os.path.join drops the left side).
+      A machine id is a NAME: letters, digits, dot, dash, underscore; not "." or "..".
+    """
+    mid = machine_id if isinstance(machine_id, str) else ""
+    if (not mid or len(mid) > 64 or mid in (".", "..")
+            or any(not (c.isascii() and (c.isalnum() or c in "._-")) for c in mid)):
+        raise ValueError(f"machine_id must be a plain name (letters, digits, . _ -), "
+                         f"got {machine_id!r}")
+    machine_dir = os.path.join(fleet_dir, mid)
     return os.path.join(machine_dir, f"{DEFAULT_MACHINE_CART_NAME}.cart.npz")
 
 
@@ -255,6 +266,9 @@ def _save_federated_cart(cart_path: str, texts: list[str], embeddings: np.ndarra
                          metadata_list: list[dict]) -> dict:
     """Save a federated cart with manifest. Uses cartridge_builder.save_cartridge
     if available, otherwise writes the npz directly."""
+    # ⛔ Consolidation never overwrites a sealed cart (seal.py).
+    import seal
+    seal.refuse_if_sealed(cart_path, "federated consolidation")
     output_dir = os.path.dirname(cart_path)
     cart_name = os.path.basename(cart_path).replace(".cart.npz", "")
     os.makedirs(output_dir, exist_ok=True)
@@ -285,14 +299,23 @@ def _save_federated_cart(cart_path: str, texts: list[str], embeddings: np.ndarra
         version="federate-v1",
     )
 
-    # Write integrity manifest matching membot_server's verify_manifest format
-    import hashlib
-    h = hashlib.sha256()
-    if len(embeddings) > 0:
-        h.update(embeddings[0].tobytes())
-        h.update(embeddings[-1].tobytes())
-    h.update(str(len(texts)).encode())
-    fingerprint = h.hexdigest()[:16]
+    # Write integrity manifest matching membot_server's verify_manifest format.
+    #
+    # ⛔⛔ THIS BLOCK USED TO REIMPLEMENT THE FINGERPRINT INLINE:
+    #     h.update(embeddings[0].tobytes()); h.update(embeddings[-1].tobytes())
+    #     h.update(str(len(texts)).encode()); fingerprint = h.hexdigest()[:16]
+    #   A copy-paste of cart_io's v1 algorithm, in a different file. ⇒ When v1 was
+    #   replaced on 2026-11-12, this copy would have kept writing v1 manifests and
+    #   every federated cart would have verified as LEGACY_MANIFEST forever, with
+    #   nothing pointing at why.
+    # ⭐ Two implementations of one algorithm always diverge; the only question is
+    #   when you notice. Call the real function.
+    from cart_io import fingerprint_cart_file, FINGERPRINT_ALGO
+    # ⛔ v3 fingerprints the FILE, not the arrays this function happens to hold.
+    #   v2 covered embeddings and passages and left hippocampus, per_pattern_meta
+    #   and sign_bits unsealed -- all of which the loader reads. Passing a subset
+    #   is impossible here because the function takes a path.
+    fingerprint = fingerprint_cart_file(cart_path)
 
     manifest_path = cart_path.rsplit(".", 1)[0] + "_manifest.json"
     # cart_path ends with .cart.npz so the manifest goes next to it as
@@ -303,6 +326,7 @@ def _save_federated_cart(cart_path: str, texts: list[str], embeddings: np.ndarra
     manifest = {
         "version": "federate-v1",
         "count": len(texts),
+        "fingerprint_algo": FINGERPRINT_ALGO,
         "fingerprint": fingerprint,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "format": "federated_cart",
