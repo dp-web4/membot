@@ -1,96 +1,62 @@
 # Membot
 
-**Brain cartridge server for AI agents.**
+**Long-term memory for AI agents that keeps the reasoning, not just the records. A portable store
+that agents and people read through the same tools, with attribution on every write, corrections
+that supersede rather than overwrite, and no LLM in the search path.**
 
-Membot is an MCP server that gives AI agents swappable, searchable memory stored on a neuromorphic substrate. Mount a brain cartridge, search it with multi-signal ranking, store new memories, swap to a different domain--all through standard [Model Context Protocol](https://modelcontextprotocol.io/) tool calls.
+Membot is an [MCP](https://modelcontextprotocol.io/) server. Point an agent at it and the agent
+gets a searchable store it can read, annotate and extend. Point a person at the same store
+through [Vector+ Studio](https://github.com/project-you-apps/vector-plus-studio) and they see the
+same records, the same notes, and the same history.
 
-Built on the [Vector+ Lattice Engine](https://github.com/project-you-apps/vector-plus-studio), Membot uses a three-signal search pipeline--embedding cosine, binary Hamming similarity, and keyword reranking--to find results that any single method would miss. No GPU required. **No LLM required.**
+A **cartridge** (a cart) is one file. It holds passages, their embeddings, and a compact binary
+signature per passage. You can copy it, back it up, hand it to someone, or keep it on a machine
+that never touches the internet. Carts are built either by drag-and-drop in the Vector+ Studio
+front end, or with the Desktop Builder for large local builds and OCR. Both ingest your
+documents and embed them locally; building a cart does not send anything anywhere.
 
-The entire memory substrate--build, store, search, recall--runs without a single LLM call. Embeddings come from a sentence transformer (Nomic). Search is binary math. Physics is Hebbian dynamics. The only AI that touches Membot is the agent on the other end deciding what to search for.
+---
 
-> *The human brain doesn't need an LLM to remember things. Neither does Membot.*
+## Why this instead of a vector database
 
-![Membot Demo](docs/garfield-physics-demo.png)
+**Retrieval costs no tokens.** Search is a sentence-transformer embedding plus binary matching
+plus keyword reranking. No model is called to answer a query. For an agent making hundreds of
+retrievals in a run, that is the difference between a background cost and a line item.
 
-## How Search Works
+**It stores WHY, which almost nothing does.** Every record system stores who touched what and
+when. Almost none store **why**, because why has to be captured **at the moment of the decision
+and cannot be reconstructed afterward.** Six months on, the document is still in the folder and
+the person who chose it has moved on. Membot has a field for the part that leaves with them.
 
-Membot's search blends three independent signals, each catching what the others miss:
+**Your reasoning is yours until you publish it.** A note is born **private**. Nothing else can
+see it until you explicitly share it, because a shared "why" that is on by default is
+surveillance rather than memory. People write more honestly when there's no audience.
 
-```text
-Query -> Nomic embed (768-dim)
-  |-- Cosine similarity (70%)       <- semantic geometry
-  |-- Hamming similarity (30%)      <- binary population code (XOR + popcount)
-  \-- Keyword reranking             <- +0.03 per hit, capped +0.12
-      -> Final ranked results
-```
+**Every write carries who, where and when.** Not an audit log bolted beside the data but an
+invariant in the format. A note written through a web browser and a note written by an agent at
+3am are both attributed, and both say which surface they came from.
 
-**Cosine** captures semantic meaning. **Hamming** operates on a compact binary code (768 bits = 96 bytes per pattern) derived from the sign structure of each embedding--a form of neuromorphic population coding. **Keywords** catch surface-level matches that embedding geometry sometimes misses.
+**Corrections never erase.** When a note is corrected, the old one is marked superseded and
+**stays** -- rendered struck through, still attributed. Nothing in the normal path removes a
+record. A reader can see that someone was wrong, who said so, and when.
 
-The binary code is computed at mount time: `bit_i = 1 if embedding_i > 0`. This sign pattern preserves the semantic fingerprint created by contrastive training (Pearson r=0.891 with full cosine), at 33x less storage.
+**It is a file.** No cluster, no managed service, no egress. The store is portable by
+construction, which matters when the data is not allowed to leave a building.
 
-| Signal | What It Catches | Storage at 1M |
-|--------|-----------------|---------------|
-| Cosine (float32 embeddings) | Semantic similarity | 3 GB |
-| Hamming (sign-zero binary) | Population code agreement | 96 MB |
-| Keywords (raw text) | Exact term matches | (in passage text) |
+---
 
-### Hamming-Only Mode
+## Quick start
 
-Cartridges can ship with **only sign bits and text**--no full embeddings required. Membot auto-detects what's available and uses the best search mode:
-
-| Cart Contents | Search Mode | Storage at 2.4M |
-|---------------|-------------|------------------|
-| Embeddings + sign bits | 70% cosine + 30% Hamming + keywords | ~7.2 GB |
-| Sign bits only | Hamming + keywords | ~220 MB |
-
-Hamming-only carts achieve R@1=1.000 on 25K patterns and return high-quality results at 2.4 million scale. This makes it practical to serve massive knowledge bases from small servers--2.4 million arXiv paper abstracts search from a 3 GB cart with zero float operations.
-
-To build a Hamming-only cart, embed your passages, compute sign bits with `np.packbits((embeddings > 0).astype(np.uint8), axis=1)`, and store them in the `sign_bits` field of the cart. See `strip_embeddings.py` for an example that converts an existing cart.
-
-### Split Cart Format (Index + SQLite)
-
-For large-scale deployment where RAM is limited, Membot supports **split carts**--a two-file format that keeps the search index in RAM and stores full text on disk:
-
-| File | Format | Contents | Lives in |
-| ---- | ------ | -------- | -------- |
-| `name_index.npz` | NumPy compressed | Sign-zero bits + 200-char snippets + metadata | RAM |
-| `name_text.db` | SQLite | Full passages, titles, external IDs | Disk (paged on demand) |
-
-**How it works:** Hamming search and keyword reranking run entirely in RAM against the compact index. Only the top-K results trigger SQLite lookups (~1ms each) to fetch full passage text for display.
-
-| Format | RAM (2.4M entries) | Disk | Use Case |
-| ------ | ------------------ | ---- | -------- |
-| Standard `.pkl` | ~4 GB | ~3 GB | Local use, full portability |
-| Split `.npz` + `.db` | ~400 MB | ~4 GB | Server deployment, cheap hosting |
-
-Split carts achieve **88% RAM reduction** compared to loading everything into memory. A $12/month server can search 2.4 million entries.
-
-SQLite requires no additional server or daemon--Python's built-in `sqlite3` module reads directly from the `.db` file. Upload two files and you're done.
-
-**Building a split cart:**
-
-```bash
-# Convert any existing .pkl cart to split format
-python build_sqlite_cart.py my_cart.pkl
-
-# Custom output name and snippet length
-python build_sqlite_cart.py my_cart.pkl -o my_split_cart --truncate 300
-```
-
-The builder auto-detects compressed and uncompressed carts. Output: `my_split_cart_index.npz` + `my_split_cart_text.db`.
-
-When mounting, Membot auto-detects the SQLite sidecar and opens it for on-demand text retrieval. Search results show `hamming-only+kw+sqlite` in the mode label.
-
-## Quick Start
+> ⭐ **Attaching a specific client?** [`CONNECT.md`](CONNECT.md) holds the per-platform recipes
+> — stdio versus HTTP, and how to confine an instance to a single cartridge so a **writable**
+> server cannot reach the rest. ⛔ Read it before pointing an agent at a server that holds
+> anything you care about: `--writable` is **server-wide**.
 
 ### Prerequisites
 
 - Python 3.10+
-- An MCP-compatible agent ([OpenClaw](https://github.com/anthropics/openclaw), [Claude Code](https://claude.com/claude-code), etc.)
-
-Optional (for lattice recall and training):
-- NVIDIA GPU with CUDA 11.0+
-- Pre-built CUDA engine (`lattice_cuda_v7.dll` / `.so`)
+- An MCP-compatible client — [Claude Code](https://claude.com/claude-code), Claude Desktop,
+  [OpenClaw](https://github.com/openclaw/openclaw), or your own harness
 
 ### Install
 
@@ -100,30 +66,42 @@ cd membot
 pip install -r requirements.txt
 ```
 
+**Or run it in Docker**, beside your own application, with the model inside the image and no
+network needed at run time: see [DOCKER.md](DOCKER.md).
+
 ### Run
 
 ```bash
-# Local (stdio)--for OpenClaw, Claude Desktop, local agents
-# Starts read-only by default. Add --writable to enable store and save.
+# Local (stdio) — for agents that launch Membot as a subprocess.
+# Read-only by default; add --writable to enable stores and saves.
 python membot_server.py
 
-# Remote (HTTP)--for any MCP client over the network (read-only by default)
+# Remote (HTTP) — for any MCP client over the network.
 python membot_server.py --transport http --port 8000
 
-# Writable mode--for personal or team servers that need store and save
+# Writable, for a personal or team server.
 python membot_server.py --transport http --port 8000 --writable
 ```
 
 | Flag | Default | Description |
-| ---- | ------- | ----------- |
-| `--transport` | `stdio` | Transport mode: `stdio`, `http`, or `sse` |
-| `--host` | `0.0.0.0` | Bind address (HTTP/SSE mode) |
-| `--port` | `8000` | Listen port (HTTP/SSE mode) |
-| `--writable` | off | Enable `memory_store` and `save_cartridge` (read-only by default) |
+| --- | --- | --- |
+| `--transport` | `stdio` | `stdio`, `http`, or `sse` |
+| `--host` | `127.0.0.1` | Bind address (HTTP/SSE) — **loopback only by default.** ⛔ `0.0.0.0` accepts connections from anything that can route to the box. Writable on a non-loopback address refuses to start without `MEMBOT_API_KEY` |
+| `--port` | `8000` | Listen port (HTTP/SSE) |
+| `--writable` | off | Enables `memory_store` and `save_cartridge` |
 
-**stdio mode**: JSON-RPC over stdin/stdout, designed for MCP agent frameworks that launch Membot as a subprocess.
+**stdio** is JSON-RPC over stdin/stdout. **HTTP** serves Streamable HTTP at
+`http://{host}:{port}/mcp`.
 
-**HTTP mode**: Streamable HTTP on `http://{host}:{port}/mcp`. Any MCP client can connect remotely. Includes rate limiting (60 req/min per IP) and optional API key auth via `MEMBOT_API_KEY` environment variable.
+**The embedding model loads at startup, not on the first search.** Loading it takes several
+seconds (measured on a desktop CPU: about 5), and on HTTP a search that has to load it holds up
+every other request while it does. So an HTTP server loads the model before it starts listening,
+and its first search is as fast as the rest. Over stdio the model loads in the background
+instead, so the agent that launched Membot is not kept waiting for its handshake. The log says
+which happened and how long it took. `MEMBOT_WARM_EMBEDDER=0` turns this off, for a test harness
+that never searches. `MEMBOT_WARM_EMBEDDER=required` does the opposite: the server refuses to
+start if it cannot load the model, which is what an offline container wants (see
+[DOCKER.md](DOCKER.md)).
 
 ### Where Membot writes: `MEMBOT_DATA_DIR`
 
@@ -136,697 +114,637 @@ MEMBOT_DATA_DIR="$HOME/.local/share/membot" python membot_server.py --transport 
 ```
 
 ### Multi-Session Support
+> ⚠ **Read [Security posture](#security-posture) before exposing an HTTP server to anything but
+> loopback.** The key covers every route; the rate limit covers MCP tool calls only.
 
-Membot supports multiple concurrent sessions. Each session has its own mounted cartridge and independent state, so multiple agents can use the same server without stomping on each other.
+### If HTTPS fails but your browser works
 
-Every tool accepts an optional `session_id` parameter:
+A first search, build, sign-in or mount failing with `CERTIFICATE_VERIFY_FAILED` — while a
+browser on the same machine reaches the same address fine — means the machine is **intercepting
+TLS**. Consumer antivirus and corporate proxies do this by presenting their own certificate.
+Browsers accept it because they verify against the OS trust store; Python verifies against a
+bundled CA set that has never heard of it.
 
-```python
-# Agent A mounts its own cartridge
-mount_cartridge("medical-knowledge", session_id="agent-a")
+`requirements.txt` includes [`truststore`](https://pypi.org/project/truststore/), which routes
+verification through the OS store. **Verification stays fully on** — this changes where trust
+comes from, not whether it is checked.
 
-# Agent B mounts a different one — no collision
-mount_cartridge("legal-docs", session_id="agent-b")
-
-# Each searches their own mounted cartridge
-memory_search("symptoms of flu", session_id="agent-a")
-memory_search("statute of limitations", session_id="agent-b")
-```
-
-If `session_id` is omitted, all calls go to the `"default"` session (backward-compatible with single-user usage).
-
-**Session limits:**
-- Sessions expire after **30 minutes** of inactivity (configurable via `SESSION_TIMEOUT_SEC`)
-- Maximum **50 concurrent sessions** (oldest evicted when limit hit)
-- The embedding model and GPU are shared across all sessions — only the mounted cartridge state is per-session
-
-### Agent Configuration
-
-**OpenClaw** (`~/.openclaw/openclaw.json`):
-
-```json
-{
-  "plugins": {
-    "entries": {
-      "mcp-adapter": {
-        "enabled": true,
-        "config": {
-          "servers": [
-            {
-              "name": "membot",
-              "transport": "stdio",
-              "command": "python",
-              "args": ["/path/to/membot/membot_server.py"]
-            }
-          ]
-        }
-      }
-    }
-  }
-}
-```
-
-**Claude Code** (local, stdio):
-
-```json
-{
-  "mcpServers": {
-    "membot": {
-      "command": "python",
-      "args": ["/path/to/membot/membot_server.py"]
-    }
-  }
-}
-```
-
-**Claude Code** (remote, HTTP):
-
-```json
-{
-  "mcpServers": {
-    "membot": {
-      "type": "http",
-      "url": "http://your-server:8000/mcp"
-    }
-  }
-}
-```
-
-Tools will appear prefixed with `membot_` (e.g., `membot_memory_search`).
-
-**OpenClaw agent dispatch** (headless):
-
-OpenClaw agent dispatch doesn't load MCP adapter tools. Use [mcporter](https://github.com/steipete/mcporter) + a SOUL.md that instructs the agent to call Membot via Bash:
-
-```bash
-mcporter call membot.memory_search query="your query" top_k=5
-```
-
-See [SOUL-research-bot-merged.md](SOUL-research-bot-merged.md) for a working example.
-
-## What's New (June 2026)
-
-### `walk_associate` -- substrate-walk MCP tool
-
-Membot now exposes **`walk_associate`** as a first-class MCP tool. Unlike `memory_search` which returns the top-K direct semantic matches, `walk_associate` additionally re-queries the substrate from each primary result's own embedding and surfaces items that appeared in multiple of those silent re-queries -- *"you may have missed"* associations the substrate found by walking outward from the seed.
-
-```python
-walk_associate(
-    query: str,
-    top_k: int = 10,              # primary results returned
-    walk_top_k: int = 0,          # per-primary walk-hop breadth (0 = auto = max(top_k*3, 20))
-    walk_min_hits: int = 2,       # min walks-to count to promote item to "may have missed"
-    walk_max_show: int = 10,      # max "may have missed" items returned
-    temperature: float = 0.0,     # 0.0 = deterministic; 0.3-0.5 = moderate serendipity; 0.7+ = high exploration
-    session_id: str = "",
-) -> str
-```
-
-**When to use `walk_associate` vs `memory_search`:**
-
-- **`memory_search`** -- direct factual lookup ("what did the user say about X?"). Returns ranked top-K. Use when the query maps to one cluster of closely-related passages and you want the obvious matches.
-- **`walk_associate`** -- exploratory discovery ("what's adjacent to X?", "who else cares about Y?", "find me collaborators around Z"). Returns direct matches PLUS items the substrate's walk discovered through associative re-querying. Use when adjacency matters as much as direct match -- member discovery, brainstorming, cross-cluster connection-finding.
-
-**The `temperature` knob**: controls how exploratory the walk is. Temperature 0.0 is deterministic -- walks each primary item's direct neighborhood. Temperature 0.3-0.5 perturbs walk-hop queries with controlled noise (basin escape) so the walk can hop to adjacent semantic neighborhoods. Temperature 0.7+ is high-exploration / brainstorming mode. Same query, different temperatures, different discovery modes.
-
-**Worked example** (gutenberg-poetry cart, 60k passages):
-
-```text
-walk_associate("love and loss", top_k=10, walk_min_hits=2, temperature=0.0)
-  -> 10 primary matches (Shakespeare sonnets, Keats elegies, etc.)
-  -> 3 "may have missed" Christina Rossetti poems -- Rossetti is famous for love-and-loss
-    work but didn't make the direct top-10; surfaced via walk-hop because multiple
-    primary items' nearest neighborhoods independently pointed at her poetry.
-
-walk_associate("love and loss", top_k=10, temperature=0.4)
-  -> Same 10 primary; missed set includes Rossetti's "Sweet Death" -- death-themed work
-    surfacing in a love-and-loss query because temperature broadened the walk into
-    adjacent themes.
-```
-
-**Calling from your own code:** [`tools/walk_associate_client_example.py`](tools/walk_associate_client_example.py) is a self-contained Python script that mounts a cart, calls `walk_associate` via MCP, and parses the response into a structured `{primary: [...], missed: [...]}` dict. Uses only `requests` (no FastMCP package needed on the client side), so the wire-level JSON-RPC protocol is visible and portable to any language. Run with defaults to hit the live droplet (`https://project-you.app/membot/mcp`) on gutenberg-poetry with "love and loss"; flags let you swap cart, query, or temperature.
-
-The architectural framing: Walk gives every LLM that mounts Membot a *tunable cognitive primitive* on top of standard retrieval. **Attention budget** = `top_k` x `walk_top_k` (how deeply the walk explores). **Goal-orientation** = `temperature` + query (where it points and how exploratory). The bridge from "external memory for LLMs" to "cognition substrate for LLMs."
-
-Mempack agents (`mempack_local_agent.py` SYSTEM_PROMPT_TEMPLATE) gained CORE BEHAVIOR #10 instructing the LLM to choose between `memory_search` and `walk_associate` based on task intent -- direct lookup vs exploratory discovery.
-
-**Roadmap (future enhancements):**
-
-- `seed_idx: int` -- when walking from a known passage index (e.g., agent clicks a result to "continue the walk"), skip text re-embedding and walk straight from the cached embedding. Pure speed win; no semantic change because sentence-transformers inference is deterministic in eval mode (no dropout, no sampling -- re-embedding the same text returns bitwise-identical vectors).
-- `walk_from: str` mode flag -- choose `"results"` (default, current: 2-hop consensus from primary results -- "what's central to my hits") vs `"seed"` (stochastic sampling of the query's own neighborhood with temperature -- "what else is near my query that just missed the top-K"). Different semantics, both useful; the consensus mode is what's load-bearing for associative-discovery v1.
-- `return_trail: bool` -- surface the actual walk path (which primary led to which neighbor) for explainability. Useful for "we surfaced X because primary item Y walked there."
-
-### Reader prompt library + dual-mode Mempack synthesis
-
-Two additions to the reader/answer-synthesis side of the stack, driven by LongMemEval architectural diagnostics that surfaced (1) a question-type taxonomy where preference/recommendation questions need fundamentally different reader posture than factual recall, and (2) a temporal-anchoring gap where relative time references in memory need an absolute date anchor to be resolvable.
-
-**[`prompts.py`](prompts.py) — explicit prompt template library.** Four named variants any client can import:
-
-```python
-from membot.prompts import RECOMMENDED_DEFAULT, READER_PROMPTS
-
-# Use the recommended dual-mode template (handles factual recall AND recommendation)
-prompt = RECOMMENDED_DEFAULT.format(context=retrieved_text, question=user_q)
-
-# Or pick a specific variant by name
-prompt = READER_PROMPTS["minimal"].format(...)
-```
-
-| Variant | Best for |
-|---|---|
-| `restrictive` | qwen-14b-class small-tier readers (legacy default) |
-| `permissive` | same long structure with deduction rules relaxed |
-| `minimal` | Sonnet/Opus single-mode factual recall |
-| `general` | Sonnet/Opus dual-mode — handles factual AND recommendation/preference questions correctly. This is `RECOMMENDED_DEFAULT`. |
-
-Membot itself does NOT apply these prompts — it's a retrieval substrate. The library publishes recommended templates for clients (benchmark runners, batch pipelines, custom agentic readers) that need a deterministic single-shot reader prompt.
-
-**Mempack agent gets the framing inline.** The local agent's [`SYSTEM_PROMPT_TEMPLATE`](tools/mempack_local_agent.py) now includes two new CORE BEHAVIORS:
-
-- **#8 — Dual-mode answering**: factual recall (answer from retrieval) vs recommendation/preference/advice (derive preferences from retrieval, then commit to a novel recommendation aligned with them). Closes the same gap LongMemEval revealed: capable readers under "answer from memory only" framing refuse recommendation queries even when they cleanly identified the relevant preferences.
-- **#9 — Temporal anchoring**: use the timestamp field already in the template as the anchor for resolving relative time references ("yesterday", "last week") to absolute dates. Prefer session-date metadata from retrieved passages when present.
-
-Net effect: a typical Mempack agent now handles both factual ("what did I say about X") and recommendation ("what should I get given what you know about me") queries correctly without per-cart Pattern I customization, and is ready to consume server-side temporal metadata projection when it ships.
+⚠ Watch for it when a mount returns **503**: a TLS failure inside an access check is
+indistinguishable from a permissions outage, and the error will not mention certificates.
+Full diagnosis: [docs/TROUBLESHOOTING-TLS-INTERCEPTION.md](docs/TROUBLESHOOTING-TLS-INTERCEPTION.md)
 
 ---
 
-## What's New (May 2026)
+## What you can do with it
 
-### Mempack — Per-Agent Writable Brain Cartridges
+Membot exposes about fifty MCP tools. Grouped by the job rather than alphabetically:
 
-A **Mempack** is a Membot cartridge an agent owns and writes to. Same lattice substrate as a knowledge cart, with three reserved slots that turn a static document into a living memory: a manifest at **Pattern 0**, behavioral instructions at **Pattern I** (idx=1), and accumulated learnings at **Pattern N+** (idx≥2). When the agent mounts its Mempack, the briefing and behavior load automatically. No prompt-stuffing, no per-session re-briefing. The cart bootstraps the agent.
+| Job | Tools |
+| --- | --- |
+| **Find things** | `memory_search` · `multi_search` · `walk_associate` · `get_passage` · `passage_links` |
+| **Mount and manage carts** | `mount_cartridge` · `unmount` · `list_cartridges` · `multi_mount` · `multi_mount_directory` · `multi_list` · `multi_unmount` · `get_status` |
+| **Annotate** | `note_add` · `notes` · `note_share` · `propose_correction` · `proposals` |
+| **Write and persist** | `memory_store` · `save_cartridge` · `get_pattern_meta` |
+| **Create carts, with hashed drafts** | `create_cartridge` · `add_to_cartridge` · `cartridge_drafts` — off by default; see [Creating carts from an agent](#creating-carts-from-an-agent) |
+| **Per-seat attention** | `seat_hot_stack` · `firm_hot_stack` · `seat_hide` · `seat_hidden` |
+| **Scoped subsets** | `subcart_create` · `subcart_list` · `subcart_export` · `subcart_delete` |
+| **Agent-owned memory (Mempack)** | `mempack_read_pattern_i` · `mempack_update_pattern_i` |
+| **Shared writable carts (Membox)** | `membox_mount` · `membox_search` · `membox_imprint` · `membox_acquire_lock` · `membox_release_lock` · `membox_lock_holder` · `membox_list` · `membox_status` · `membox_unmount` |
+| **Watch for change** | `watch` · `unwatch` · `what_changed` |
+| **Federate across machines** | `federate_publish` · `federate_consolidate` · `federate_load` · `federate_migrate_jsonl` |
 
-|Slot|Purpose|Default state|
-|---|---|---|
-|Pattern 0|Cart manifest: ownership, perms, cart_type, briefing|pinned + archival, read-only|
-|Pattern I (idx=1)|Agent's behavioral instructions, voice, persona, operating rules|pinned + archival, owner-writable|
-|Pattern N+ (idx≥2)|Accumulated findings, decisions, source links, search hits|volatile (decay-eligible), owner-writable|
-
-#### Two-Layer Persistence
-
-Mempacks split across Supabase rather than living on the Membot host's filesystem. Each user owns their data; the Membot droplet doesn't keep personal carts on disk.
-
-- **Postgres metadata** in `public.mempacks` (one row per cart) plus `public.mempack_patterns` (one row per pattern, with the 64-byte H-block exploded into native columns + 9 generated boolean/enum columns for SQL-side querying without unblobbing the cart).
-- **Binary blob** in Supabase Storage at `mempacks/<user_uuid>/<name>.cart.npz`. RLS scopes each user to their own folder; Membot uses a service-role key to read/write on the agent's behalf at mount time.
-
-Cross-Mempack search becomes a SQL JOIN over normalized H-block columns rather than fetch-all-blobs-then-filter. Free tier: 1 Mempack of 10 MB per user; Pro and Enterprise tiers tune via insert-trigger policy.
-
-#### MCP-Native Access
-
-A Mempack travels. Mount it from Claude Code today, Cursor tomorrow, a custom OpenClaw agent next week. The cart format is one file; the access protocol is MCP; provenance carries through every host.
-
-```python
-# Auto-provision on first list (Path C): empty roster -> starter primary
-GET /api/mempacks?owner_id=<supabase-uuid>
-# -> {"status": "ok", "count": 1, "auto_provisioned": true, "mempacks": [...]}
-
-# Read Pattern I via the MCP tool
-mempack_read_pattern_i(name="primary")
-# -> the agent's own behavioral instructions, fresh from Supabase
-
-# Mount and search like any cart
-mount_cartridge("primary")
-memory_search("attention mechanisms", top_k=5)
-```
-
-See [`docs/AGENT_INSTRUCTIONS.md`](docs/AGENT_INSTRUCTIONS.md) for the three access patterns (MCP / mcporter / REST) and [`docs/mcp.json.example`](docs/mcp.json.example) for a copy-paste MCP host config.
-
-#### Path C Lazy Auto-Provision
-
-The first time a user calls `GET /api/mempacks?owner_id=<uuid>` with no existing rows, Membot creates a starter `primary` Mempack: pinned + archival header, pinned + archival Pattern I with a default behavioral template, audit-log entry, status flipped to `ready` after the blob upload completes. Subsequent calls are idempotent. No signup-side trigger or service-key plumbing needed; the substrate primitive handles it directly.
-
-Set `auto_provision=false` on the query string to opt out (returns empty list without creating).
-
-#### Canonical 12-Field H-Block Format
-
-This release unifies the cart-format hippocampus on the canonical 12-field `HIPPO_FORMAT` (`<I B B I I I I H I B B 34s`, with `perms_byte` at offset 29). Legacy 11-field carts are still readable via the `format_version` discriminator at offset 4. New writes always emit canonical.
-
-The H-block (cart-format hippocampus, 64-byte struct per pattern) is distinct from the lattice-encoded H-row (64-bit physics-layer header on row 63). Two layers, two consumers: H-block for cart-format navigation + perms; H-row for F0 physics recall.
+⭐ **For agents, there is a companion document:** [AGENTS.md](AGENTS.md) that describes which tool for which
+job, what the returns mean, and the failure modes worth handling.
 
 ---
 
-## What's New (April 2026)
+## How search works
 
-### Multi-Cart Query — One Membot, Many Mounted Carts
+Four signals. **Three are combined into the score; the fourth is reported and not combined**,
+and the difference is deliberate rather than a stage of work we have not finished.
 
-The single-cart `mount_cartridge` API still works exactly as before. In addition, Membot now supports a parallel **multi-cart pool** that can hold many carts mounted simultaneously and query across them with namespaced result attribution.
+Combined into `score`:
 
-```python
-multi_mount("./identity.cart", cart_id="me", role="identity")
-multi_mount("./gutenberg.cart", cart_id="library", role="reference")
-multi_mount("./fleet/cbp.cart", cart_id="cbp", role="federated")
+- **Cosine** over sentence-transformer embeddings (Nomic) — semantic similarity.
+- **Hamming** over a 768-bit binary signature per passage (96 bytes) — fast, cheap prefiltering
+  and a second opinion on ranking.
+- **Keyword reranking** — surface matches that embedding geometry misses, like identifiers and
+  proper nouns. ⚠ A capped hit count: it saturates at four hits, so five hits and fifty hits
+  score the same, and it weighs a control identifier exactly as heavily as the word "the".
 
-multi_search("uncertainty tolerance", scope="all")
-# → results attributed to source carts: [me#42], [library#9131], [cbp#3]
-```
+Reported, and **not** part of `score`:
 
-`scope` accepts `"all"`, `"local"`, a single `cart_id`, or a list. `role_filter` narrows further — `multi_search(q, role_filter="federated")` searches only federated carts.
+- **BM25** — the sparse channel done properly, with **inverse document frequency** so a rare
+  term counts for more than a common one, and **length normalization** so a long passage cannot
+  win by having more words in it. On a hundred-document corpus where one passage held a unique
+  identifier, the identifier scored **8.42** against a filler word's **0.005**. Under the
+  keyword signal above, those two tie at 0.03.
 
-This is the foundation that turns Membot from a single-relation library into a multi-relation database. See [docs/RFC/multi-cart-query-spec.md](docs/RFC/multi-cart-query-spec.md) for the full design.
+### Why BM25 is reported rather than added to the score
 
-### Federated Mode — Multi-Machine Brain Cart Sync
+Because changing how ranking behaves is a different decision from adding a measurement, and
+they should not arrive together. Existing callers see the same order they saw before; anyone who
+wants BM25 ordering asks for it with `rank_by`.
 
-Built on top of multi-cart, `federate.py` provides drop-in federation for fleets of machines that share a git directory of per-machine learning logs. Each machine writes only to its own cart (no git conflicts), consolidation finds cross-machine matches and writes them as cross-cart edges instead of dedup'ing them away.
+⭐ **And because a number you cannot check is decoration.** Every other signal can be verified
+by arithmetic — the score is reconstructible from its parts. BM25 cannot be checked that way,
+precisely because it does not feed the score. So it carries its own warrant instead: everything
+needed to **recompute it independently** comes back with the results.
 
-```python
-import federate
+| returned under `scoring` | what it is for |
+| --- | --- |
+| `bm25_k1`, `bm25_b` | the two BM25 parameters. 1.2 and 0.75, the conventional defaults |
+| `bm25_avgdl`, `bm25_N` | the corpus the weighting was computed over. ⭐ **Compare `bm25_N` against `searched`** — if they disagree, the statistics are stale |
+| `bm25_tokenizer` | a version string for how text is split into terms. ⛔ A verifier who tokenizes differently gets a different number and cannot tell our bug from theirs |
+| `bm25_over` | **which string was scored.** Currently `stored_passage_text` |
+| `bm25_over_snippets` | `true` on a split cart, where only snippets are resident, so the statistics describe snippets rather than whole passages |
+| `bm25_full_corpus` | ⭐⭐ `true` when BM25 could see **every passage**; `false` when the cartridge exceeded the in-memory index budget and BM25 could only reorder the passages dense search already surfaced |
 
-# One-time migration from existing JSONL to brain carts
-federate.migrate_jsonl("shared-context/arc-agi-3/fleet-learning", in_place=True)
+⚠ **`bm25_over` deserves the extra sentence.** Search results carry a *rendered* view of a
+passage and a truncated snippet, and the score was computed over neither — it was computed over
+the passage as the cart stores it. Those differ: on one real passage they were 1138, 1055 and
+316 characters, and scoring the rendered form gave 6.735 where the stored form gave 6.695. Both
+are arithmetically right; they are of different strings. ⇒ Without that field a reader
+reproduces the wrong one, lands within half a percent, and goes hunting for a floating-point bug
+that is not there.
 
-# Daily consolidation (replaces consolidate.py)
-federate.consolidate("shared-context/arc-agi-3/fleet-learning")
+⚠ **BM25 is not comparable across queries.** Neither is the keyword signal. Both are raw and
+unbounded, and the scale depends on the query's terms. Use either to order results *within* one
+query; never as an absolute threshold across different ones.
 
-# Solver entry point: mount the whole fleet for cross-machine search
-federate.load_fleet("shared-context/arc-agi-3/fleet-learning")
-```
+### Choosing the ordering: `rank_by`
 
-The `federate.publish_session()` and `federate.consolidate()` functions are designed as drop-in replacements for Dennis Palatov's `publish_learning.py` and `consolidate.py` from the dp-web4/SAGE federated learning architecture. Same git-sync model, same per-machine append-only writes — just brain carts as the substrate instead of JSONL files.
+On `/api/search` and `/v1/search`:
 
-Validated against real SAGE fleet data: 28 input patterns from 2 simulated machines → 73 cross-machine confirmed pairs → 3 unique consolidated patterns in 0.4s.
+| `rank_by` | orders by |
+| --- | --- |
+| `blend` (default) | the combined score — cosine and Hamming blended, keyword boost added, recency applied |
+| `cosine` | semantic similarity alone |
+| `hamming` | the binary signature alone |
+| `bm25` | the weighted sparse score |
 
-See [docs/RFC/federated-cart-spec.md](docs/RFC/federated-cart-spec.md) for the full design and the drop-in API for SAGE.
+⭐⭐ **`rank_by="bm25"` also widens what is eligible, and that is the point.** Candidates are
+otherwise chosen by dense similarity, so every other ordering reshuffles the passages the
+embedder already liked — which means a passage carrying your exact term but sitting outside that
+shortlist could not be returned at all. Asking for BM25 unions the dense shortlist with the best
+BM25 matches **across the whole cartridge**. ⇒ Check `bm25_full_corpus` to know whether that
+reached everything.
 
-### Membox — Multiuser CRUD with Locking (Phase 1 Shipped)
+ⓘ `score` always means the same quantity whatever you order by. **Only the order changes.** A
+result whose chosen component is missing sorts last rather than being dropped — on a
+signature-only cart every cosine is null, and `rank_by="cosine"` there is a question the cart
+cannot answer.
 
-The third mode of the same substrate: multiple users sharing one cart with a write mutex and per-agent attribution. **Phase 1 is shipped** — locking, agent_id tagging, and concurrent-write serialization. Phases 2-4 (version chains, dispute detection, permissions, admin agent) are next.
+⛔ **`rank_by="lexical"` is refused, and will stay refused.** It would order by the capped
+keyword count described above, which saturates, carries no term weighting, and is not comparable
+across queries. `bm25` is the option that one was waiting for.
 
-```python
-import membox
+ⓘ **An honest note on "associative" search.** Membot can return neighbours a literal query would
+not have found. Having tested it, we attribute that to the **embedding model's** representation
+quality rather than to anything downstream of it. We no longer claim an architectural
+differentiator in retrieval, and we would rather say so than have you discover it in a bake-off.
 
-membox.mount("./team_kb.cart", cart_id="team", role="working")
+The repository includes an optional GPU engine under a separate licence. It is **not required**
+and is not part of the retrieval path described above.
 
-# Two agents writing safely to the same cart
-membox.imprint("team", text="The project uses React",
-               agent_id="alice", reasoning="Found in package.json")
+### Every search says whether it searched
 
-membox.imprint("team", text="We migrated to Vue last week",
-               agent_id="bob", reasoning="See PR #234")
+⭐ A reply tells you **how many memories were scanned, from which cartridge, and whether the
+store was consulted at all** — so *"found nothing"* and *"never looked"* are different answers
+rather than the same empty list.
 
-# Read never blocks on the write lock
-results = membox.search("team", "what frontend framework?")
-# Each result includes membox_meta with the writing agent_id and timestamp
-```
+- **MCP tools** (`memory_search`, `multi_search`, `membox_search`) prefix one
+  `MEMBOT-META {…}` line; the prose beneath it is unchanged.
+- **HTTP routes** (`/api/search`, `/v1/search`) carry the same facts as JSON keys.
 
-Reads never block on writes (classic many-readers-one-writer concurrency). The write lock has a configurable lease for crash recovery — if an agent dies holding the lock, it auto-releases after N seconds. Specs at [docs/RFC/membox-phase1-implementation.md](docs/RFC/membox-phase1-implementation.md) (concrete) and [docs/RFC/membox-multiuser-dbms-spec.md](docs/RFC/membox-multiuser-dbms-spec.md) (full vision).
+⇒ `searched: 0` means nothing was examined. ⚠ `searched: null` means it looked but cannot say
+how many — **not** zero. The status table is in [AGENTS.md](AGENTS.md).
 
-Together, the three modes (single-user, federated, multiuser) make Membot the first working **neuromorphic database** — multi-relation, multi-machine, multi-user, all on the same substrate.
+---
 
-## Tools
+## Notes, attribution and history
 
-### Single-cart (per-session)
+The features customers actually asked for, in order of how often they ask:
 
-| Tool | Description |
-|------|-------------|
-| `list_cartridges` | Browse available brain cartridges with size and capabilities |
-| `mount_cartridge` | Load a cartridge into memory (embeddings + optional GPU brain) |
-| `memory_search` | Multi-signal search: cosine + Hamming + keyword reranking |
-| `memory_store` | Store new text into the mounted cartridge |
-| `save_cartridge` | Persist the current cartridge to disk (secure NPZ format) |
-| `unmount` | Free memory and unload the current cartridge |
-| `get_passage` | Retrieve a specific passage by index (for navigation and drill-down) |
-| `passage_links` | Get navigation links (prev/next/parent/related) for a passage |
-| `get_status` | Server diagnostics (mounted cartridge, memory count, GPU status) |
+**Notes on passages.** A note carries a `kind` — why, context, caution, decision, prediction,
+recommendation — plus its author, surface and timestamp. Notes live beside the cart in a sidecar
+file, not inside it, so annotating does not rewrite the data.
 
-### Multi-cart (process-global pool, query across many carts)
+**Private by default, shared on purpose.** `note_add` creates a private note; `note_share` is a
+separate, deliberate act. ⛔ There is no setting that makes new notes public. ⚠ And a correction
+**cannot widen who can see the original** — correcting something must never leak it.
 
-| Tool | Description |
-|------|-------------|
-| `multi_mount` | Add a cart to the multi-cart pool with optional `cart_id` and `role` |
-| `multi_unmount` | Remove a cart from the pool by `cart_id` |
-| `multi_list` | List every cart currently mounted in the pool |
-| `multi_mount_directory` | Mount every cart in a directory matching a glob pattern (used by federation) |
-| `multi_search` | Search across mounted carts with `scope` and `role_filter`, results attributed to source |
+**Correction without erasure.** A correcting note supersedes its predecessor. The superseded note
+renders **struck through**, still attributed. ⛔ Nothing in the normal path deletes a note.
 
-### Federate (federation drop-in for SAGE-style fleets)
+**A hash-chained journal.** Every note event appends a line carrying the previous line's hash, so
+an edited, reordered or interior-deleted entry is detectable. A **high-water mark** in a second
+file closes trailing deletion, which the chain alone cannot catch.
 
-| Tool | Description |
-|------|-------------|
-| `federate_publish` | Append session learning entries to a machine's federated cart |
-| `federate_consolidate` | Find cross-machine matches across mounted carts, write a consolidated cart |
-| `federate_migrate_jsonl` | One-time migration from JSONL learning logs to brain carts |
-| `federate_load` | Mount every machine's federated cart in a fleet directory at once |
+⭐ **Keep the journal in a repo your reviewer also clones** and the last gap closes too: every
+clone is an independent witness, so a rewrite is detectable by anyone holding one.
 
-## Depot Dashboard
+---
 
-Membot includes a built-in operational dashboard showing all cartridges, connected agents, and activity in real time.
+## The Hot Stack
 
-```
-https://your-server:8000/depot
-```
+A shared cart does not have *a* hot stack. Two people searching the same store build different
+hierarchies over it, and both are correct. So Membot keeps attention per seat, and rolls it up
+separately.
 
-![Depot Dashboard](docs/depot-dashboard.png)
+**`seat_hot_stack`** returns what **you** have been working on in the mounted cart, ranked by
+your own attention. It scores only passages you have actually touched, so a passage another seat
+has opened forty times is cold for you if you have never opened it. ⇒ Untouched material is
+cold, not absent: a thing you could read but never have simply does not rise.
 
-The dashboard shows:
-- **Cartridge rack**: Every cartridge on disk as a block, with colored LEDs for connected agents (green = active, amber = idle)
-- **Activity log**: Last 200 events (mounts, searches, unmounts) with session IDs and latency
-- **Detail panes**: Click any cart or agent LED for drill-down stats
+**`firm_hot_stack`** returns what the **organization** is warm on, which is a different question
+and not the sum of the first one. ⭐ The signal that exists only here is **how many distinct
+people touched a passage**. One person reading something forty times and forty people reading it
+once produce the same access count and mean completely different things about a company.
+⇒ Ranked by distinct seats, that difference becomes visible.
 
-The dashboard is a single-page app embedded in the server — no build step, no dependencies. It polls `/depot/status` every 2 seconds.
+**`seat_hide` / `seat_hidden`** let a seat drop something out of its own view without removing it
+for anyone else — the free rung of the delete ladder.
 
-## Web App
+ⓘ **What this is and is not.** It is attention over a mounted cart, maintained per seat, and it
+works today. ⛔ It is *not* yet a personal memory that follows you across carts: **promotion** —
+moving what you worked on in a session into a durable personal or organizational store — is
+designed and not built, and a personal cart is not auto-mounted when you sign in. ⇒ Both are on
+the roadmap below.
 
-Membot includes a user-facing search interface for browsing and storing memories from a browser.
+---
 
-```
-https://your-server:8000/app
-```
+## Creating carts from an agent
 
-The app provides:
-- **Cartridge picker**: All available cartridges shown as clickable chips. Click to mount.
-- **Semantic search**: Type a query, get ranked results with scores and source tags
-- **Passage viewer**: Click any result to open the full untruncated text in a modal overlay. Close with X, Escape, or click outside. Prev/Next buttons are wired for future hippocampus linked-list navigation.
-- **Memory store**: Paste text with optional tags to add to the mounted cartridge
-- **Light/dark theme**: Toggle with localStorage persistence
+An agent can create a cartridge, add to it, and read its history, over MCP or HTTP, with no
+hosted account. ⭐ That is what lets an agent platform give each agent its own memory without a
+person building one for it.
 
-The app talks to the server through REST endpoints (`/api/status`, `/api/search`, `/api/cartridges`, `/api/mount`, `/api/store`). Like the depot, it's a single-page app embedded in the server with no external dependencies.
-
-A standalone version (`membot_app.html`) is also included for local development and testing. It connects to any Membot server via a configurable URL field.
-
-### Behind a Reverse Proxy
-
-If you serve Membot behind nginx (e.g., at `/membot/`), the dashboard auto-detects its base path:
-
-```nginx
-location /membot/ {
-    proxy_pass http://127.0.0.1:8000/;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-}
-```
-
-Then access at `https://your-domain/membot/depot`.
-
-## How It Works
-
-1. **Mount** a brain cartridge--embeddings, text, and optional brain weights load into memory. A binary corpus (sign-zero encoding) is computed automatically for Hamming search.
-2. **Search**--your query is embedded (Nomic v1.5, 768-dim), then:
-   - Cosine similarity against stored embeddings (semantic ranking)
-   - Hamming similarity on sign-zero binary codes (population code matching)
-   - **70/30 blend**: 70% cosine + 30% Hamming
-   - Keyword reranking boosts results containing query terms
-3. **Store**--new text is embedded, added to the cartridge, and its binary code is appended to the Hamming index
-4. **Save**--cartridge persists as secure `.npz` with SHA256 integrity manifest
-
-## Brain Cartridges
-
-A brain cartridge is a self-contained memory unit:
-
-| File | Contents | Required |
-| ---- | -------- | -------- |
-| `name.pkl` or `name.cart.npz` | Embeddings + text | Yes (standard cart) |
-| `name_index.npz` + `name_text.db` | Search index + SQLite text | Yes (split cart) |
-| `name_brain.npy` | Hebbian weight matrix (128 MB) | For lattice recall |
-| `name_manifest.json` | SHA256 integrity fingerprint | Recommended |
-
-Standard carts are single-file, fully portable artifacts. Split carts trade portability for dramatically lower RAM usage--ideal for server deployment. See [Split Cart Format](#split-cart-format-index--sqlite) above.
-
-The binary Hamming index is computed automatically at mount time from the stored embeddings--no pre-built index files needed.
-
-Cartridges are compatible with [Vector+ Studio](https://github.com/project-you-apps/vector-plus-studio) v8.2+. Build them in Studio or with the CLI builder, serve them with Membot.
-
-### Building Cartridges
-
-Use the included `cartridge_builder.py` to create cartridges from local documents:
+**It is off until the person running the server turns it on**, with three settings, and each
+missing one is refused by name:
 
 ```bash
-# Embed a folder of documents (fast, no GPU needed)
-python cartridge_builder.py ./my-docs/ --name my-knowledge
-
-# Full build with lattice training (GPU required, enables associative recall)
-python cartridge_builder.py ./my-docs/ --name my-knowledge --train
-
-# Single file, custom chunk size
-python cartridge_builder.py research-paper.pdf --name paper --chunk-size 500
-```
-
-Supports `.txt`, `.md`, `.pdf`, and `.docx`. Long documents are automatically chunked with overlap.
-
-Place cartridges in `cartridges/` or `data/` directories relative to the server.
-
-### Sample Cartridge
-
-The repo includes a pre-built cartridge of [*Attention Is All You Need*](https://arxiv.org/abs/1706.03762) (Vaswani et al., 2017)--the paper that introduced the Transformer architecture. 24 chunks with pre-computed embeddings, ready for immediate embedding-only search.
-
-```bash
-# Mount it and start searching right away
-> mount_cartridge("attention-is-all-you-need")
-> memory_search("how does multi-head attention work")
-```
-
-To enable lattice recall (content-addressable memory with noise tolerance), rebuild with `--train` (requires GPU):
-
-```bash
-python cartridge_builder.py attention-paper.pdf --name attention-is-all-you-need --train
-```
-
-Build your own from any PDF, markdown, or text file in seconds with `cartridge_builder.py`.
-
-## Deployment
-
-### Self-Hosted Setup
-
-Anyone can run their own Membot instance. Pick your own API key (any string), set it as an environment variable, and start the server:
-
-```bash
-# 1. Choose your API key (any string you want)
-export MEMBOT_API_KEY="my-secret-key-here"
-
-# 2. Start the server
-python membot_server.py --transport http --port 8000
-
-# Or writable (enables store and save -- read-only by default)
 python membot_server.py --transport http --port 8000 --writable
+# with, in the environment:
+MEMBOT_ALLOW_CREATE=1
+MEMBOT_PRINCIPAL="Jane Doe"          # who is accountable for what gets created
 ```
 
-Clients connect by passing `Authorization: Bearer my-secret-key-here` in their HTTP headers. That's it — no account system, no registration. One key per server instance.
-
-### Connecting Agents to Your Server
-
-**Claude Code** (remote, with auth):
-
-```bash
-claude mcp add --transport http --scope user membot http://your-server:8000/mcp \
-  --header "Authorization: Bearer my-secret-key-here"
-```
-
-**OpenClaw / mcporter** (`~/.mcporter/mcporter.json`):
-
-```json
-{
-  "servers": {
-    "membot": {
-      "url": "http://your-server:8000/mcp",
-      "headers": {
-        "Authorization": "Bearer my-secret-key-here"
-      }
-    }
-  }
-}
-```
-
-### Deployment Architectures
-
-**Public dispensary** (read-only, default): Multiple agents search shared cartridges. Nobody can write. Build cartridges locally, upload to server. This is the default mode--no extra flags needed.
-
-```bash
-MEMBOT_API_KEY="shared-read-key" python membot_server.py --transport http
-```
-
-**Team server** (read-write): Multiple agents mount, search, and store independently. Each agent uses a `session_id` to get its own isolated state.
-
-```bash
-MEMBOT_API_KEY="team-key" python membot_server.py --transport http --writable
-```
-
-**Personal server** (full access): One user, one key, full CRUD. Add to your system startup for always-on memory.
-
-### systemd (Linux)
-
-```ini
-[Unit]
-Description=Membot Brain Cartridge Server
-After=network.target
-
-[Service]
-Environment="MEMBOT_API_KEY=your-secret-key"
-ExecStart=/opt/membot/venv/bin/python /opt/membot/membot_server.py --transport http --port 8000
-Restart=always
-WorkingDirectory=/opt/membot
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl enable membot
-sudo systemctl start membot
-```
-
-**Requirements**: Python 3.10+ and ~2 GB RAM (SentenceTransformer model). No GPU needed for search.
-
-### Live Deployment
-
-Membot currently serves **4.8 million searchable entries** on a $12/month DigitalOcean droplet (2 GB RAM, 50 GB disk):
-
-| Cart | Entries | Index (RAM) | Text (disk) |
-|------|---------|-------------|-------------|
-| arXiv abstracts | 2,400,000 | 360 MB | 3.5 GB |
-| Wikipedia articles | 2,400,000 | 380 MB | 1.3 GB |
-
-Both carts use the split format. Total RAM usage: ~780 MB for indexes + ~300 MB for the embedding model. Both carts can be mounted simultaneously with room to spare on a 2 GB server.
-
-### Writable Agent Workspace
-
-For multi-agent deployments, run a second Membot instance in writable mode on a separate port. Agents can search the shared read-only carts AND create their own:
-
-```bash
-# Port 8000: read-only (public, shared carts)
-MEMBOT_API_KEY="read-key" python membot_server.py --transport http --port 8000
-
-# Port 8040: writable (agent workspace, separate API key)
-MEMBOT_API_KEY="agent-key" python membot_server.py --transport http --port 8040 --writable
-```
-
-The writable instance shares the same `cartridges/` directory, so agents can search the big carts and store findings to their own carts.
-
-## Troubleshooting
-
-### "Session not found" error (-32600)
-
-```text
-Streamable HTTP error: Error POSTing to endpoint:
-{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}
-```
-
-**Cause:** The MCP client is sending a stale session ID. This happens after a server restart, a server crash (e.g., from mounting a cart that exceeds available RAM), or after the 30-minute session timeout.
-
-**Fix:** Restart your MCP client so it establishes a fresh session:
-
-- **OpenClaw TUI:** `openclaw gateway stop && openclaw gateway start`, then relaunch TUI
-- **Claude Code:** Restart VS Code, or restart the Claude Code extension
-- **Claude Desktop:** Quit and reopen
-
-The server itself is fine--it's the client holding an expired session ID.
-
-### Server crashes when mounting large cartridges
-
-If you mount a cart that exceeds available RAM (e.g., a 3 GB all-in-one cart on a 2 GB server), the Python process will be killed by the OS. The systemd service will auto-restart, but all connected clients will get "Session not found" errors (see above).
-
-**Prevention:** Use [split carts](#split-cart-format-index--sqlite) for large datasets on memory-constrained servers. A split cart keeps only the search index in RAM (~400 MB for 2.4M entries) with full text paged from disk via SQLite.
-
-## TUI Session Scanner
-
-Membot includes a scanner that captures OpenClaw TUI agent sessions and pushes them to a session memory server, giving TUI agents persistent memory across sessions.
-
-```bash
-# One-time scan (process all sessions, then exit)
-python tui_scanner.py --sessions-dir ~/.openclaw/agents --api-key YOUR_KEY --once
-
-# Continuous mode (scan every 120 seconds)
-python tui_scanner.py --sessions-dir ~/.openclaw/agents --api-key YOUR_KEY
-
-# Dry run (parse and format, don't push)
-python tui_scanner.py --sessions-dir ~/.openclaw/agents --dry-run --once
-```
-
-The scanner reads OpenClaw's JSONL session transcripts, extracts user/assistant exchange pairs, and pushes them to the session memory API. Each exchange is tagged with the agent name (`TUI-main`, `TUI-research-bot`, etc.) for filtering.
-
-A companion monitor script provides a clean, scrollable, color-coded view of TUI messages--no clobbering, no overwriting:
-
-```bash
-# Auto-find latest session and tail it
-python tui_monitor.py
-
-# Show full session history, then tail
-python tui_monitor.py --all
-```
-
-A startup script launches the scanner, OpenClaw gateway, TUI, and monitor in separate windows:
-
-```bash
-bash start-tui.sh
-```
-
-## What Makes Membot Different
-
-| | Membot | Typical AI Memory |
-|---|---|---|
-| **LLM dependency** | None. Search, store, and recall are LLM-free. | Every operation requires LLM calls (fact extraction, relationship building, compaction). |
-| **Storage model** | Portable brain cartridges--files you own and carry. | Cloud APIs, vendor lock-in, subscription pricing. |
-| **Search** | SimHash Hamming + keywords. Binary math, no neural inference. | Embedding cosine via API. Scales with token cost. |
-| **Scale** | 4.8M entries on a $12/mo server. | Priced per query, per GB, per seat. |
-| **Energy** | Train once, query forever. No LLM calls in the pipeline. | Every ingest and query requires LLM inference. |
-
-The sign-zero binary encoding used by Membot is a form of [SimHash (Charikar, 2002)](https://dl.acm.org/doi/10.1145/509907.509965)--a well-established locality-sensitive hashing technique. The cartridges Membot serves are built by [Vector+ Studio](https://github.com/project-you-apps/vector-plus-studio), which combines SimHash with Hebbian settle dynamics: patterns are trained through a neuromorphic physics pipeline before their binary signatures are captured. The resulting signatures encode associative relationships not present in the original embedding geometry.
-
-## Security
-
-- **NPZ-first**: New cartridges are always saved as `.npz` (NumPy archive --no code execution)
-- **PKL sandboxing**: Legacy `.pkl` files are only loaded from trusted directories (configurable)
-- **Integrity verification**: SHA256 manifest checked on mount; tampered cartridges are rejected
-- **Input sanitization**: Cartridge names validated against path traversal; text and query lengths capped
-- **Resource limits**: Max 3,000,000 entries per cartridge, 10,000 chars per store, 2,000 chars per query
-- **Read-only by default**: The server starts in read-only mode. `memory_store` and `save_cartridge` are disabled unless you explicitly pass `--writable`. This makes public-facing deployments safe by default.
-- **Concurrent writes**: In writable mode, multiple sessions can mount and search simultaneously, but concurrent saves to the same cartridge file are last-writer-wins. If you need file locking, per-user API keys, or a managed team deployment, [get in touch](mailto:andy@project-you.app).
-
-## Embedding Model
-
-Membot uses [nomic-ai/nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) via SentenceTransformers. This matches the embedder used by Vector+ Studio to build cartridges.
-
-The model downloads automatically on first run (~270 MB). Subsequent starts load from cache.
-
-**Important**: The embedding model used to build cartridges must match the one used to query them. Membot and Vector+ Studio both use the same model, so cartridges are interchangeable.
-
-## System Requirements
-
-| Component | Minimum | Recommended |
-|-----------|---------|-------------|
-| Python | 3.10+ | 3.12+ |
-| RAM | 2 GB (split carts) / 4 GB (standard carts) | 16+ GB |
-| GPU | None (search works without GPU) | NVIDIA RTX 3080+ (for lattice recall) |
-| VRAM | -- | 8+ GB |
-| CUDA | -- | 12.0+ |
-
-## Project Structure
-
-```
-membot/
-├── membot_server.py              # MCP server + depot dashboard + web app
-├── membot_app.html               # Standalone web app (connects to any server)
-├── cartridge_builder.py          # CLI tool to build cartridges from documents
-├── build_gutenberg_cartridge.py  # Download + embed 44 Project Gutenberg classics
-├── build_sqlite_cart.py          # Convert .pkl cart to split format (index + SQLite)
-├── compress_cart.py              # Zlib-compress passages in a .pkl cart
-├── multi_lattice_wrapper_v7.py   # Python wrapper for CUDA engine
-├── requirements.txt
-├── tools/
-│   ├── tui_scanner.py            # OpenClaw TUI session scanner
-│   ├── tui_monitor.py            # Clean TUI message monitor (tail + pretty-print)
-│   └── start-tui.sh              # Launch scanner + gateway + TUI + monitor
-├── bin/
-│   └── lattice_cuda_v7.dll       # Pre-built CUDA physics engine (Windows)
-├── cartridges/                   # Your brain cartridges go here
-└── data/                         # Alternative cartridge directory
-```
-
-## License
-
-**Dual-Licensed:**
-
-| Component | License | Commercial Use |
-|-----------|---------|----------------|
-| Python code (`.py` files) | MIT | Yes |
-| CUDA Engine (`bin/*.dll`) | Proprietary | [Contact for license](mailto:andy@project-you.app) |
-
-The server code and utilities are open source under MIT. The compiled CUDA physics engine is free for personal, educational, and non-commercial use. Commercial use requires a separate license--see [bin/LICENSE](bin/LICENSE).
-
-## Links
-
-- [Vector+ Studio](https://github.com/project-you-apps/vector-plus-studio) -- GUI for building and searching brain cartridges
-- [Project You](https://project-you.app) -- Parent project
-- [Licensing](https://project-you.app/licensing) -- Commercial licensing options
+**Who owns what.** Every cart this creates is **owned by the principal** — the person (or
+organization) running the server — and records the agent as its **writer**. An agent is never an
+owner, and nothing a caller sends can change the principal. ⓘ The reason is accountability: when
+something an agent created at 3am needs a decision, someone has to be answerable for it.
+
+**Where the content can come from.** Inline text, and files **under one import folder**. That
+folder is the server's working directory at startup unless `MEMBOT_IMPORT_DIR` names another.
+⭐ Under stdio MCP, the agent launching the server sets that working directory, so it is the
+agent's own project folder. Paths are resolved through links before they are checked, so a
+symlink or junction pointing outside the folder is refused. Accepted types: txt, md, pdf, docx,
+csv, xlsx — never a cartridge file. Everything passes the same ingest redaction filter as the
+cart builder, which refuses by default.
+
+**Drafts.** Creating a cart makes **draft 1**. Each `add_to_cartridge` makes the next draft. Every
+draft is recorded in a hash-chained journal together with the hash of the draft before it, so the
+chain of drafts can be checked independently of the file. Each draft carries two hashes, and each
+names what it is:
+
+| Field | Looks like | What it is |
+| --- | --- | --- |
+| `draft_hash` | `sha256-members-v3:4ed92e20…` | the cart's **integrity fingerprint**, covering every part of the file. ⭐ The same number the integrity check verifies when the cart is mounted |
+| `file_sha256` | `sha256:9c1f…` | a **plain sha256 of the file's bytes** — what anyone can reproduce with a command-line tool |
+
+⚠ They differ on purpose. The fingerprint hashes the cart's contents in a fixed order, so running
+`sha256` over the file gives the `file_sha256`, not the `draft_hash`.
+
+**Every Membot write is a draft, whatever door it comes through.** If an agent writes to a
+created cart with a Membox imprint, a `save_cartridge` or a copy, that write is recorded as the
+next draft, naming its writer and the door it used, and the owner and briefing are kept.
+⛔ A change made to the file from *outside* Membot is not: `add_to_cartridge` then refuses the
+cart as modified outside the tool, so a person can look before anything builds on it.
+
+**Sources are hashed too.** Each source's own sha256 (of the raw
+bytes, and of the text that was ingested) is stored **inside** the cart. Only the latest file is
+kept unless `MEMBOT_KEEP_ALL_DRAFTS=1`; every draft's hash is kept regardless.
+
+**Limits**, so a runaway agent is noticed the same day:
+
+| Setting | Default |
+| --- | --- |
+| `MEMBOT_CREATE_MAX_PER_SESSION` | 5 carts per session |
+| `MEMBOT_CREATE_MAX_PER_PRINCIPAL` | 50 carts per principal |
+| `MEMBOT_CREATE_MAX_CART_MB` | 200 MB per cart |
+| `MEMBOT_CREATE_MAX_PER_HOUR` | 10 per rolling hour |
+
+A refusal at a limit names the limit, the current count and the maximum, and says what to do.
+Only the person running the server can raise one.
+
+⛔ **The limits are a courtesy, not a security boundary.** A local agent with access to the
+filesystem can write a cartridge file directly and never call these tools. What stops such a file
+is the integrity check on mount and the trusted cartridge folders — not the limits.
+
+**HTTP:** `POST /v1/cartridges` · `POST /v1/cartridges/{name}/documents` ·
+`GET /v1/cartridges/{name}/drafts`. The two write routes refuse requests from browser pages, like
+every other write route.
 
 ---
 
-*Patterns stored holographically, not as records. Memory served as cartridges, not as databases.*
+## Sealing a cart
+
+**Why.** A cartridge handed to someone who has to rely on it, such as an auditor, needs two things a
+plain file cannot give: proof that its contents have not changed since a given moment, and proof
+of *who* vouched for them. A hash gives the first. A signature gives the second. A seal is both.
+
+**What sealing does.** It signs the cart's fingerprint (every array in the file), a plain sha256
+of the file's bytes, the state of its journal, the draft history, and the name of the accountable
+principal (`MEMBOT_PRINCIPAL`). The seal is a small file beside the cart, `<cart>.seal.json`.
+
+- **It is one-way.** There is no unseal. A correction is a new cart with its own seal.
+- **A sealed cart's evidence never changes.** Storing, saving over it, adding a draft and
+  rebuilding it are all refused, by name.
+- **Whoever seals chooses what may still change, and it is never the documents.**
+  By default (`after_seal: nothing`) the cart is fully read-only: nothing at all may change
+  after sealing, so "unchanged since sealing" needs no further explaining. `after_seal:
+  notes_only` lets notes, which are kept outside the cart and change no passage and no search
+  result, still be added; `verify` then reports how many arrived since and of what kind. The
+  choice is part of what is signed.
+- **A sealed cart that fails its check is not loaded.** Deleting the seal file does not unseal a
+  cart: the journal records the seal, and the cart is then refused as tampered with.
+
+**Who seals.** The accountable person, never an agent. At the console:
+
+```bash
+MEMBOT_PRINCIPAL="Jane Doe" python seal.py seal cartridges/q3-evidence.cart.npz --confirm q3-evidence
+python seal.py verify cartridges/q3-evidence.cart.npz
+```
+
+An application acting for the principal can seal over HTTP, `POST /v1/cartridges/{name}/seal`,
+but only on a server that requires an API key. No MCP tool seals. Agents can check a seal with
+`verify_cartridge`, and anyone can with `GET /v1/cartridges/{name}/verify`.
+
+**The signing key.** Ed25519. With nothing configured, a key is made on the first seal at
+`~/.membot/seal_ed25519.pem`, outside every cartridge folder. To choose the file, for example a
+secret mounted read-only, set `MEMBOT_SEAL_KEY_FILE`; Membot then never makes a key there and
+refuses to seal if the file is missing. **Back the key up:** seals it made stay checkable without
+it, but new seals from a new key will not match the old key id. Docker: see DOCKER.md, "Sealing".
+
+**Trust.** A valid signature from an unknown key proves only that a cart agrees with itself.
+`verify` says which key signed and whether this server trusts it: its own key, or one listed in
+`MEMBOT_SEAL_TRUSTED_KEYS` (key ids are public; `python seal.py key-id` prints this server's).
+`MEMBOT_REQUIRE_SEAL=sealed` makes a server load only sealed carts; `=trusted`, only carts sealed
+by a trusted key.
+
+⛔ **Tamper-evident, not tamper-proof.** Whoever controls the disk can still delete files. A seal
+makes a change detectable; it cannot make one impossible. For records that must survive, keep
+sealed carts somewhere that cannot delete them, such as a bucket with a retention lock.
+
+---
+
+## Security posture
+
+Stated plainly, because the previous version of this file was wrong about it.
+
+**What the API key covers.** When `MEMBOT_API_KEY` is set, **every HTTP route requires it**:
+`/mcp`, everything under `/api` and `/v1`, and `/depot`. Send it as `Authorization: Bearer <key>`
+or `X-API-Key: <key>`; a missing or wrong key gets a 401 with a JSON reason. Only four things
+stay open: `/v1/health` (a health check must work without credentials), the viewer page `/app`
+(it holds no data, and every call it makes needs the key), the published script under
+`/downloads/`, and CORS preflight requests. Anything else, including routes added later, is
+guarded by default.
+
+⚠ Until 2026-12-14 the key was checked on MCP tool calls only, so `/api` and `/v1` answered
+without it. If you run an older revision with a key set, those routes are open.
+
+**What the rate limit covers.** The 60 requests per minute limit still applies to `/mcp` tool
+calls only.
+
+⇒ The key is one shared secret, not per-user access. For anything beyond a private network,
+put a reverse proxy with TLS in front of Membot.
+
+**How identity works.** The seat is resolved rather than accepted:
+
+- **stdio** — the claim is trusted. A local pipe *is* the user.
+- **a verified token present** — the seat is derived from it, and a disagreeing claim is recorded
+  as overridden.
+- **no usable identity** — the claim is honored and recorded as `claimed`, except in namespaces
+  the server reserves for itself.
+
+⇒ Journal entries carry `identity_source: verified | claimed | default`. ⭐ **A reader should
+treat `claimed` as present but unverified, never as equivalent to `verified`.** Binding a write
+to an author cryptographically is designed and not built.
+
+**Cartridges are data, and should be treated as data you trust.** Loading a cart from an
+untrusted source is not currently a safe operation. ⚠ Hardening the loader so that admissibility
+is checked before anything is materialized is in progress; until it lands, **only open carts you
+or your organization produced.**
+
+Further hardening is underway; this section will say more as it lands.
+
+---
+
+## Recent fixes worth pulling
+
+The short, dated list of every change is in [CHANGELOG.md](CHANGELOG.md). These are the ones
+with a story worth knowing before you decide whether to upgrade.
+
+**2026-12-14 — ⛔ if you run an HTTP server with `MEMBOT_API_KEY` set, pull this one.** The key
+was checked only on MCP tool calls. Every route under `/api` and `/v1` answered without it, so a
+server that looked protected was open to anyone who could reach the port.
+
+⚠ It also made a safety check misleading. A server that is writable and reachable from the
+network refuses to start without a key, and setting a key satisfied that check while leaving the
+routes clients actually call unguarded.
+
+⇒ The key is now checked in front of every HTTP route, as `Authorization: Bearer <key>` or
+`X-API-Key: <key>`, and a missing or wrong key gets a 401 that says which. Only `/v1/health`, the
+viewer page, one published script and CORS preflights stay open. ⚠ **If your client calls `/api`
+or `/v1` and you have a key set, it must now send the key.** See
+[Security posture](#security-posture).
+
+**2026-12-14 — the first search after a restart no longer stalls the server.** The embedding
+model loaded on the first search, which took several seconds (about 5 on a desktop CPU, plus a
+download on a new machine). Over HTTP, searches run on the server's main loop, so every other
+request waited too: status checks, mounts, other searches. To a client it looked like a hung
+server. ⇒ The model now loads at startup.
+
+**2026-12-13 — `save_cartridge` erased a cart's briefing and owner fields.** Saving rewrote the
+cart's manifest from scratch, so anything recorded about the cart rather than in it (its
+briefing, owner, writer and draft history) was dropped on every save. ⇒ A save now carries those
+fields forward. The same fix stopped Membox writes from dropping per-source records.
+
+**2026-12-06 — ⛔ if you run this over stdio on Windows, pull this one.** A stdio server could
+die **before answering `initialize`**, and the client would show no error at all — just a tool
+list with no Membot tools in it. ⚠ That is the worst shape a failure can take: nothing to search
+for, and the natural conclusion is *"my config is wrong."*
+
+The cause was in our own startup line. `fastmcp` prints a Rich banner when stdio starts; Rich
+inspects **what stderr is** and on Windows may pick its legacy renderer, which drives the Win32
+console API. A client that hands the child a handle that is not a real console makes that write
+fail with `OSError: [Errno 22]`, and the process dies mid-handshake.
+
+⇒ Fixed with `mcp.run(transport="stdio", show_banner=False)`. ⭐ And the reason is not "work
+around a Windows bug": **on stdio the client is a program.** A decorative banner has no audience,
+so it is pure risk. On HTTP a person is looking at a terminal and the banner stays.
+
+⚠ **It depends on the handle the parent supplies, so it fails for some clients and not others** —
+which is why it survived this long. ⓘ It was never a corrupted protocol channel: the banner went
+to stderr, so framing was always clean. Found by ChatGPT Codex, which could not see a single tool
+and then diagnosed its own traceback.
+
+**2026-12-06 — a stale mount holding unsaved work now has a way out that keeps the work.**
+
+⛔ Two doors, and both of them lost it. A save back over the mounted cart is **refused** while
+your view is behind the file — correctly, because a silent stale write costs whatever the other
+seat deleted. And `mount_cartridge` reloads from disk with **no unsaved-changes guard at all**,
+so a remount discards whatever this session stored. ⚠ So the advice both paths gave —
+*"remount, then reapply your changes"* — **named the one action that destroys the changes being
+reapplied.** Fine for a person who can retype three notes; not an action at all for an agent
+that stored fifty passages.
+
+⇒ **`rescue_unsaved()`** writes your in-memory view to a new stamped cartridge. Call it with no
+arguments first and it only previews — nothing is written until `confirm=True`.
+
+```python
+rescue_unsaved()              # preview: names the destination, writes nothing
+rescue_unsaved(confirm=True)  # writes brain-rescue-20261206-110957
+```
+
+Afterwards **both** of the moves above are safe: remount to pick up the newer content, or mount
+the rescue cart and carry on from there.
+
+⭐ What it deliberately does *not* do:
+
+- **It does not repoint your session.** Saving under a different name was never refused, but it
+  also rebinds the session to the copy — so the staleness vanishes without the conflict ever
+  being resolved. A rescue leaves `cartridge_path`, the generation and the modified flag alone:
+  the work is still unsaved *with respect to the original*, and that stays true until you say
+  otherwise.
+- **It does not merge.** Same reason the save refuses rather than merging: make the conflict
+  visible, lose nothing, let a person decide what the cart should finally contain.
+- **It does not claim success without opening the file.** The integrity manifest is computed over
+  the arrays in RAM, so on its own it attests the arrays and not the file — which is exactly how
+  a save that silently dropped four arrays once passed its own integrity check. A rescue reads
+  the cart back and compares the passage count before it says the word "rescued".
+
+⚠ **If the full-fidelity write is refused, it falls back and says so.** Passages and embeddings
+are the irreplaceable part; `hippocampus`, `pattern0` and `per_pattern_meta` are not. A session
+whose positional metadata has drifted — a half-finished store will do it — used to make the save
+refuse outright, which is wrong for the one write that is a last copy. The reply now starts with
+`INCOMPLETE` and names what was left behind.
+
+⚠ **There is a cap:** 5 rescues per cartridge, `MEMBOT_RESCUE_MAX_PER_CART`. A rescue is one
+call to ask for and a whole cart to store, and an agent in a retry loop will ask repeatedly.
+
+⭐⭐ **And `unmount` and `mount_cartridge` now take the rescue for you.** Naming an action in a
+message still relies on the caller reading it, which is how the work was being lost. So both
+tools check for unsaved changes at the last moment the old view exists, copy it out, and prepend
+one line naming the cart it went to:
+
+```text
+NOTE: this session had unsaved changes, so they were copied to
+'brain-rescue-20261206-113012' (41 memories) before the remount. Mount that
+cart to get them back.
+Mounted 'brain': 38 memories, 768-dim, NPZ, integrity=[VERIFIED] ...
+```
+
+⚠ `unmount` used to append *"unsaved changes were discarded"* — **past tense**, after the arrays
+were already freed. A receipt, not a guard. That line is gone.
+
+⛔ **The auto-rescue never blocks.** If it fails, or hits the per-cart cap, the mount or unmount
+still does what it was asked and the reply says the work was lost and why. A mount that refused
+because its own courtesy backup failed would trade a data bug for an availability one, and that
+is not an improvement.
+
+ⓘ Nothing changes for a `read_only` mount (it cannot be dirty) or at startup (the session is
+new). And an explicit `rescue_unsaved(confirm=True)` is still worth calling when you know you
+want a checkpoint — it is intentional, and it names the cart in its own reply.
+
+**2026-12-05 — the REST bridge threw on every request, and nobody noticed.**
+
+⛔ `membot_rest_bridge.py` called the MCP tools directly — `mb.memory_search(...)`. Since
+`fastmcp` began returning a `FunctionTool` from `@mcp.tool()`, **`callable(memory_search)` is
+`False`**, so every endpoint raised `TypeError` before reaching any logic. ⚠ **The code was
+correct when it was written and stopped being correct without anyone editing it** — a dependency
+moved underneath it.
+
+⇒ Tool lookups now resolve through `.fn` with a fallback, so the bridge works under both the old
+and new `fastmcp` behaviour. ⭐ **If anything you run imports Membot's tools by name and calls
+them, check it — the same thing will have happened silently.** The same bug had also disabled
+`tests/fleet/`, which was failing on its first test, inside its own dispatcher, before reaching
+anything under test.
+
+**2026-12-05 — every search now tells you whether it actually searched.**
+
+⛔ **"Found nothing" and "never looked" were indistinguishable**, and that is the expensive kind
+of ambiguity: an unnoticed mount failure looks exactly like an empty corpus, and a caller keeps
+writing into nothing. The coverage information was not missing so much as **half built** — the
+no-match path reported a count but never named the cartridge; the success path named the
+cartridge but reported *"N results"*, a different N that reads like a coverage count; and the
+paths that mean *nothing was searched* reported neither.
+
+⛔⛔ **Worse on the HTTP routes:** a refusal came back as
+`{"status": "ok", "matches": [], "error": "No cartridge mounted"}` — **a refusal to look,
+reported as `ok` in a field a machine reads.**
+
+⇒ **Every search reply now carries the same facts, in whichever form the surface already uses.**
+The MCP tools return text, so they get one machine-readable line in front of the unchanged prose:
+
+```text
+MEMBOT-META {"v":1,"op":"search","status":"ok","looked":true,"cartridge":"brain",
+             "searched":4213,"returned":3,"ms":41,"results":[{"id":912,"score":0.731}]}
+```
+
+The HTTP routes return JSON, so they get the same facts as keys: `search_status`, `looked`,
+`cartridge`, `searched`, `returned`. **Same vocabulary, two renderings.** `status` is an enum —
+`ok` · `no_match` · `no_visible_match` · `not_mounted` · `empty_cart` · `bad_query` · `busy` ·
+`error` — and the full table is in [AGENTS.md](AGENTS.md).
+
+⭐ **`searched` is the number of memories actually scanned. `0` means none were.** ⚠ **`null`
+means "looked, but cannot say how many" — it is not zero.** Zero is the strongest claim in this
+protocol, so a backend that does not report its coverage must never be rendered as `0`.
+
+⛔ **What changes for you: nothing, unless you want it to.** The prose beneath the line is
+byte-identical to what it was, and existing text parsers are unaffected. ⚠ **One wart, stated
+rather than hidden:** on the HTTP routes the pre-existing `status` field keeps its old meaning
+for contract compatibility, so a did-not-look reply carries `"status": "ok"` next to
+`"search_status": "not_mounted"`. **`search_status` is the field to trust.**
+
+ⓘ Covered across five surfaces — `memory_search`, `multi_search`, `membox_search`, `/api/search`
+and `/v1/search` — by `tests/test_coverage_line_on_every_search.py`. ⭐ Its first arm is a success
+control, for the reason the 12-02 entry below explains: a suite that only asserts refusals passes
+perfectly against a server where search is dead.
+
+**2026-12-02 — `/api/save` reported every outcome as `{"status": "ok"}`, refusals included.**
+
+⚠ **This is the other half of the fix below, and the entry below reads as though it were already
+done.** It was not. The 12-01 fix made `save_cartridge` refuse a save with nothing mounted, which
+was correct. ⛔ But the REST route ended with an unconditional success envelope, so the refusal
+came back as `HTTP 200` with `{"status": "ok"}` and the explanation buried in the `result` string.
+Every non-success return behaved the same way — an invalid cartridge name also answered `200 ok`.
+
+⇒ **`/api/save` now answers `200` only on an actual save.** A refusal is `409`, a server-side
+failure is `500`, and `status` is `"error"` in both cases. The `result` string is unchanged, so a
+caller that reads `result` sees exactly what it saw before.
+
+⛔ **If you check the envelope, this changes what you see — and that is the point.** A client that
+treated `status: "ok"` as "saved" was being told the wrong thing on every refusal. ⚠ If you
+pre-date this fix, do not trust `status` on `/api/save`: read the `result` string, which has
+always been accurate.
+
+ⓘ The rule is fail-closed: an explicit success is success, and anything else is an error.
+Covered by `tests/test_save_reports_its_outcome.py`. ⭐ Its control arm — that a save which
+*succeeds* still reports `ok` — is the one that earned its keep: a mistake during the fix made
+the route fail on every call, and the three refusal arms all passed anyway, because "not ok" is
+satisfied by "nothing works."
+
+Also in this change: a cart saved with no embeddings is no longer written as a zero-dimensional
+array, and carts already on disk in that shape now load instead of failing on
+`len() of unsized object`. ⭐ Both ported from MetaLINXX's fleet work, with thanks.
+
+---
+
+**2026-12-01 — `/api/save` could overwrite a cart the caller had not mounted.**
+
+`save_cartridge` accepted a destination name as sufficient reason to write. Because the REST
+route always supplies a name, a caller with nothing mounted could name an existing cart and have
+the empty session written over it. ⚠ The cart's `embeddings` array came back malformed, so every
+later mount of it failed — and the route reported `{"status": "ok"}`, so nothing surfaced.
+
+⇒ **A name now says where to write, never what to write:** with no cart mounted the save is
+refused. Saving a mounted cart under a new name — a copy — is unchanged.
+
+⛔ **If you run a writable HTTP Membot, pull this.** The stale-write guard that would otherwise
+catch a clobbering save is conditioned on a mounted cart, so it was inactive in exactly this
+case; both protections were bypassed by one condition.
+
+Covered by `tests/test_save_refuses_without_a_mount.py`, which asserts the refusal, that the file
+on disk is byte-for-byte unchanged, and that save-as-a-copy still works. ⭐ That last arm is the
+one that matters: a fix which simply stopped all saves would pass the first two.
+
+---
+
+## Roadmap, stated as roadmap
+
+| | state |
+| --- | --- |
+| Notes, correction-by-supersession, hash-chained journal | ✅ shipped |
+| Per-seat hot stack and hidden set | ✅ shipped |
+| Mempack — agent-owned writable carts | ✅ shipped |
+| Membox — shared writable carts with a lock | ✅ phase 1 |
+| Federation across machines | ✅ shipped |
+| Hot Stack — per seat and firm-wide | ✅ shipped |
+| Agent-facing cart creation, with hashed drafts and a local registry | ✅ shipped, off by default |
+| Hybrid retrieval: BM25 reported beside dense search, and `rank_by` | ✅ shipped |
+| Docker image: offline, model inside, everything written under `/data` | ✅ shipped |
+| The API key on every HTTP route, not only MCP tool calls | ✅ shipped |
+| **Promotion — session work into a durable personal store** | ⬜ designed |
+| **Auto-mounted personal cart on sign-in** | ⬜ designed |
+| **Verified identity binding (signatures)** | ⬜ designed |
+| Sealed carts: signed, one-way, checked before loading | ✅ shipped, see "Sealing a cart" |
+| **Loader hardening** | ⬜ in progress |
+| **Change notification to subscribers** | ⬜ designed |
+
+---
+
+## Related
+
+- **[Vector+ Studio](https://github.com/project-you-apps/vector-plus-studio)** — the browser
+  front end. Drag and drop to build a cart, search it, read and write the same notes.
+- **[AGENTS.md](AGENTS.md)** — the agent-facing guide to these tools.
+
+## Licence
+
+| Component | Licence |
+| --- | --- |
+| Server, tools and utilities | **MIT** — see [LICENSE](LICENSE) |
+| Optional GPU engine (`bin/*`) | Proprietary — see [bin/LICENSE](bin/LICENSE) |
+
+The server is open source under the MIT Licence: use it, change it, ship it, build a product on it.
+
+ⓘ **Back to MIT on 2026-12-25.** From 2026-11-17 to 2026-12-25 the server was published under the
+Business Source License 1.1. Every version published in that window is now also available under
+the MIT Licence, so nobody has to choose between a fix and a licence.
+
+⛔ **The GPU engine in `bin/` is not covered by the MIT Licence.** It is proprietary, it is optional,
+and it is not in the retrieval path. The GPU engine is free for personal, educational and
+non-commercial use. Commercial use of the engine requires a separate licence —
+[contact us](mailto:andy@project-you.app).

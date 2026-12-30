@@ -1,0 +1,27 @@
+# The build context should be a clean export of the committed tree (see DOCKER.md), so most
+# of this is a second line of defense. It exists so that building from a working folder by
+# mistake cannot copy local cartridges, caches, logs or keys into an image.
+.git
+**/__pycache__
+*.pyc
+cartridges
+gutenberg_cache
+data
+logs
+*.log
+*.npz
+*.pkl
+*.jsonl
+*.tmp
+.env
+.env.*
+tests
+vision/test_carts
+droplet-snapshot-*
+manifest-backup-*
+# ⛔ Seal signing keys (2026-12-20). docker-compose.example.yml keeps the key at
+#   ./secrets/membot_seal_key.pem, inside this folder; it is mounted at run time and must
+#   never be baked into an image. .gitignore already excludes *.pem and *.key.
+secrets
+*.pem
+*.key

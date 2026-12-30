@@ -126,10 +126,16 @@ def main():
                         body=json.dumps(body_for("/api/sync", tag)).encode())
         results.append(("heartbeat sync (json; charset) lands", st == 200 and landed(tag),
                         f"status={st} landed={landed(tag)} acao={hd.get('access-control-allow-origin')!r}"))
-        # CLI save with no body and no content-type keeps working
+        # CHANGED at the 2026-12-29 upstream port: upstream's _refuse_browser_write requires
+        # application/json on every write route, so a bare `curl -X POST /api/save` (no body,
+        # no Content-Type) is now 415 where the fork's gate let it through. Deliberate: it
+        # is the same no-preflight shape A4 closes. A CLI caller sends `-H 'Content-Type:
+        # application/json' -d '{}'` (SAGE's membot_cartridge_irp already posts json=).
         # body=None: no body and no Content-Type, as `curl -X POST` sends (urllib adds a form type to b"")
         st, _, _ = req(port, "/api/save", body=None)
-        results.append(("CLI empty-body save not refused", st not in (403, 415), f"status={st}"))
+        results.append(("CLI empty-body save is 415 (json required)", st == 415, f"status={st}"))
+        st, _, _ = req(port, "/api/save", ctype="application/json", body=b"{}")
+        results.append(("CLI json '{}' save is not refused by the gate", st not in (403, 415), f"status={st}"))
     finally:
         srv.terminate()
         try: srv.wait(10)
