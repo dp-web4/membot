@@ -1,13 +1,56 @@
+# fastmcp is the STANDALONE distribution, not the `mcp.server.fastmcp` module bundled inside
+# `mcp`. They are different packages with different APIs, and `mcp` does NOT pull fastmcp in
+# transitively — so this line is load-bearing for a clean install.
+#
+# Missing until 2026-08-01. `membot_server.py:45` does `from fastmcp import FastMCP`, so a
+# fresh clone installed by the declared path died on ModuleNotFoundError, while working fine
+# on any machine that had picked fastmcp up from another project — which is why we never saw
+# it and an outside cold-install audit did (pub, 2026-07-22).
+#
+# Floor is 2.0 because `@mcp.custom_route` (27 uses) is a fastmcp 2.x API; the bundled
+# `mcp.server.fastmcp` does not have it, so switching to the bundle is not an option.
+fastmcp>=2.0.0
+
 mcp[cli]>=1.0.0
 # membot_server.py:45 imports fastmcp directly. It was never listed here; the old
 # environment satisfied it by an ad-hoc install, so the dependency was invisible until
 # the 2026-09-03 workspace move rebuilt the venv from this file and the server would
 # not start. Listed now so the manifest matches the imports.
-fastmcp>=4.0.0
+# (dp-web4 fork had `fastmcp>=4.0.0` here; consolidated into the single line above at the
+# 2026-12-29 upstream port. Upstream tests and pins 2.14.5 (constraints-docker.txt), Legion
+# runs 4.0.2, and the server is exercised on both. Two floors in one file meant the higher
+# one won silently and contradicted the Docker constraints.)
 numpy>=1.24.0
+
+# Sealing (seal.py) signs with Ed25519. It arrives today only TRANSITIVELY (fastmcp ->
+# authlib -> cryptography), which is the exact shape of the three undeclared-import bugs
+# above: fine until a dependency changes its own dependencies. Declared 2026-12-20.
+cryptography>=42.0.0
 sentence-transformers>=2.2.0
 einops>=0.7.0
 
 # Optional: for cartridge_builder.py document ingestion
 # PyPDF2>=3.0.0
 # python-docx>=0.8.11
+
+# torch: sentence-transformers pulls it, and it defaults to the CUDA wheel — ~5.1 GB on boxes
+# that cannot use it. On non-NVIDIA hosts install the CPU wheel FIRST (~1.4 GB):
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch
+
+# --- TLS ---
+# REQUIRED on any machine whose security software intercepts HTTPS. membot_server.py and
+# cartridge_builder.py both call inject_into_ssl() at import; without the package they fall
+# back to the certifi bundle, which does not know about an intercepting root, and every
+# HTTPS call dies with
+#   CERTIFICATE_VERIFY_FAILED: Basic Constraints of CA cert not marked critical
+#
+# Verification stays fully ON -- this changes the SOURCE of trust to the OS store, which is
+# the same decision the machine's browser already makes. Chosen over an unverified
+# SSLContext on 2026-07-30 precisely so no disabled-security line could be copied into a
+# shipped client and forgotten.
+#
+# Imported but undeclared until 2026-08-04. Third time this week: `fastmcp` was missing
+# until 08-01 (found by an outside cold-install audit) and `supabase` in the studio until
+# today. Each worked on machines that happened to have the package already, which is why
+# our own testing never caught any of them.
+truststore>=0.10.4
