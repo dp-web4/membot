@@ -151,7 +151,7 @@ check("the bridge imports it", "import service_identity" in brg)
 check("the bridge reports role=rest-bridge",
       "'rest-bridge'" in brg or '"rest-bridge"' in brg)
 check("the bridge states its missing protections",
-      "authentication=None" in brg and "writable=True" in brg)
+      "authentication=None" in brg and "writable=not _read_only" in brg)
 
 passed = sum(1 for _, ok, _ in RESULTS if ok)
 total = len(RESULTS)

@@ -114,6 +114,16 @@ It runs alongside the MCP server, serves `POST /store`, `/search`, `/mount`, `/s
 non-loopback bind is refused rather than warned about. If you need it reachable, put a proxy in
 front that does the authentication this program does not.
 
+✅ **dp-web4 fork, 2026-12-30: the first two bullets above are closed here** (upstream at
+`9529e10` still has them, and its promised 11-18 refusal had not landed):
+- the bridge asks `readonly_gate.refusal()` before every tool call, and is **read-only unless
+  started with `--writable`**, so `/store` and `/save` answer 403 by default;
+- a non-loopback `--host` **exits 2** instead of warning;
+- every request must carry a loopback `Host` (DNS rebinding), and every POST must be
+  `application/json` with no `Origin` (415 / 403), the same simple-request close as the server.
+Still true: no authentication and one shared session. Verified by `tests/test_rest_bridge_gate.py`,
+which fails 11 of 14 against the bridge before this change.
+
 ⚠ **Check your own units for it:** `ss -ltn '( sport = :8001 )'`. It was found on two fleet
 seats on 2026-11-14 binding all interfaces, because the 2026-10-18 loopback default was applied
 to `membot_server.py` and nobody looked at the second server in the same directory.

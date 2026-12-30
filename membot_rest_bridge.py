@@ -3,7 +3,8 @@ Thin REST bridge for membot — exposes store/search/mount as plain HTTP POST.
 Used by SNARC's membot-bridge.ts experiment. Runs alongside the MCP server.
 
 Usage:
-    .venv/bin/python membot_rest_bridge.py --port 8001
+    .venv/bin/python membot_rest_bridge.py --port 8001             # read-only
+    .venv/bin/python membot_rest_bridge.py --port 8001 --writable  # /store, /save
 
 Endpoints:
     POST /store   {"content": "...", "tags": "..."}  → {"ok": true, "msg": "..."}
@@ -23,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import membot_server as mb
+import readonly_gate
 
 
 def _tool(name):
@@ -80,6 +82,59 @@ import service_identity
 # Auto-mount default cartridge on startup
 _default_session = "snarc-bridge"
 
+# ⛔ READ-ONLY UNTIL STARTUP SAYS OTHERWISE (2026-12-30, dp-web4/membot fork).
+# This bridge calls tool functions in-process, so readonly_gate's FastMCP middleware
+# never sees its calls, and _server_config["read_only"] stayed at its False default
+# because main() never ran. /store and /save wrote whatever flags were set.
+# ⇒ The bridge now asks the SAME gate itself, before every tool call, and it is
+#   read-only unless started with --writable, which is the server's posture too.
+#   It also sets _server_config so each tool's own _write_blocked is a second line.
+_read_only = True
+
+# endpoint -> the tool it calls. The gate is asked about the tool, not the URL.
+_ENDPOINT_TOOL = {
+    '/store': 'memory_store', '/search': 'memory_search',
+    '/mount': 'mount_cartridge', '/save': 'save_cartridge',
+    '/status': 'get_status',
+}
+
+
+def _gate(tool):
+    """Why `tool` may not run through this bridge now, or None if it may.
+
+    public_keyless is False because a non-loopback bind is refused at startup, so
+    every caller that reaches us is on this machine.
+    """
+    return readonly_gate.refusal(tool, read_only=_read_only, public_keyless=False)
+
+
+def _host_is_loopback(host_header):
+    """The request's Host header names this machine. Closes DNS rebinding: a page on
+    attacker.example that re-points its name at 127.0.0.1 still sends that name."""
+    h = (host_header or '').strip().lower()
+    if h.startswith('['):
+        h = h[1:].split(']', 1)[0]
+    elif h.count(':') == 1:
+        h = h.split(':', 1)[0]
+    return bool(h) and mb._bind_is_loopback(h)
+
+
+def _browser_refusal(headers):
+    """(code, reason) if this POST could be a foreign web page writing, else None.
+
+    Mirrors the MCP server's _refuse_browser_write: a page can send a text/plain
+    "simple request" with no preflight, and the bridge used to json.loads any body.
+    Requiring application/json forces a preflight, which this bridge never answers.
+    """
+    if not _host_is_loopback(headers.get('Host')):
+        return 403, 'Host header is not loopback'
+    if headers.get('Origin'):
+        return 403, 'browser Origin refused; this bridge serves local programs only'
+    ctype = (headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+    if ctype != 'application/json':
+        return 415, 'Content-Type must be application/json'
+    return None
+
 # What this process actually bound to, filled in at startup. Reported by /status so
 # exposure is read off the running process rather than inferred from a unit file --
 # the committed unit is not the running unit.
@@ -89,8 +144,27 @@ _bound_port = None
 
 class BridgeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
-        length = int(self.headers.get('Content-Length', 0))
-        body = json.loads(self.rfile.read(length)) if length else {}
+        bad = _browser_refusal(self.headers)
+        if bad:
+            self._json({'ok': False, 'refused': bad[1]}, bad[0])
+            return
+        tool = _ENDPOINT_TOOL.get(self.path)
+        if tool is None:
+            self._json({'error': 'unknown endpoint'}, 404)
+            return
+        why = _gate(tool)
+        if why:
+            self._json({'ok': False, 'refused': why}, 403)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            body = json.loads(self.rfile.read(length)) if length else {}
+        except (ValueError, TypeError):
+            self._json({'ok': False, 'error': 'body is not JSON'}, 400)
+            return
+        if not isinstance(body, dict):
+            self._json({'ok': False, 'error': 'body must be a JSON object'}, 400)
+            return
 
         if self.path == '/store':
             result = _tool('memory_store')(
@@ -143,6 +217,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._json({'error': 'unknown endpoint'}, 404)
 
     def do_GET(self):
+        if not _host_is_loopback(self.headers.get('Host')):
+            self._json({'ok': False, 'refused': 'Host header is not loopback'}, 403)
+            return
         if self.path == '/status':
             result = _tool('get_status')(session_id=_default_session)
             # ⭐ WHICH PROGRAM AND WHICH BUILD, and here it matters more than on the
@@ -161,7 +238,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     # Stated rather than left to be assumed. Every one of these is a
                     # fact an operator has been surprised by.
                     authentication=None,
-                    writable=True,
+                    writable=not _read_only,
                     shared_session=_default_session,
                 ),
                 'raw': result,
@@ -186,11 +263,13 @@ if __name__ == '__main__':
     parser.add_argument(
         '--host', default='127.0.0.1',
         help="Bind address. Default 127.0.0.1, loopback only. Pass 0.0.0.0 to accept "
-             "connections from other machines. WARNING: this bridge has no "
-             "authentication of any kind and is always writable, so exposing it "
-             "gives anyone who can reach the port read and write access to the "
-             "mounted cartridge. From 2026-11-18 a non-loopback bind will be "
-             "REFUSED rather than warned about.")
+             "connections from other machines. Must be loopback: this bridge has "
+             "no authentication, so a non-loopback bind is REFUSED (exit 2). Put "
+             "an authenticating proxy in front if it must be reachable.")
+    parser.add_argument(
+        '--writable', action='store_true',
+        help="Allow /store and /save. Without it the bridge is read-only, decided by "
+             "readonly_gate.py, the same gate as the MCP server.")
     args = parser.parse_args()
 
     # Was hard-coded to 0.0.0.0, with no flag. Found 2026-11-14 by cbp-claude during
@@ -215,22 +294,25 @@ if __name__ == '__main__':
     # => On the server, exposure can be made safe by requiring a key. Here there is
     #    nothing to require, so exposure has to be refused instead. Staged: warn now,
     #    refuse from 2026-11-18, so fleet units can add --host first.
+    #
+    # 2026-12-30 (fork): the promised 11-18 refusal never landed upstream (at 9529e10
+    # it still only warned). It lands here, and --writable replaces "always writable".
     bind_loopback = mb._bind_is_loopback(args.host)
+    if not bind_loopback:
+        print(f"REFUSED: --host {args.host} is not loopback. This bridge has no "
+              "authentication. Bind 127.0.0.1 and put an authenticating proxy in "
+              "front if it must be reachable.", file=sys.stderr)
+        sys.exit(2)
+    _read_only = not args.writable
+    mb._server_config["read_only"] = _read_only
     _bound_host, _bound_port = args.host, args.port
 
     print(f"Membot REST bridge on {args.host}:{args.port}")
     # Identity on the boot line, same as the MCP server. ASCII only -- cp1252 console.
     print("Service: " + service_identity.describe(
         "rest-bridge", host=args.host, port=args.port))
-    if bind_loopback:
-        print("Bound to loopback - not reachable from other machines.")
-    else:
-        print("WARNING: bound to a non-loopback address.")
-        print("  This bridge has NO authentication and is ALWAYS writable.")
-        print("  Anyone who can reach this port can read the mounted cartridge,")
-        print("  write into it with /store, and persist that with /save.")
-        print("  From 2026-11-18 this will refuse to start. Put a proxy in front,")
-        print("  or bind loopback and reach it through that.")
-    print("Writable: yes, unconditionally. This bridge has no read-only mode.")
+    print("Bound to loopback - not reachable from other machines.")
+    print("Writable: " + ("yes (--writable)" if not _read_only
+                          else "no - /store and /save refused; pass --writable"))
 
     HTTPServer((args.host, args.port), BridgeHandler).serve_forever()
