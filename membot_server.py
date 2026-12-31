@@ -14176,6 +14176,10 @@ if __name__ == "__main__":
                 log.info(f"auto-mount '{cart['name']}': {_seal_msg}")
 
             state["embeddings"] = data["embeddings"]
+            # ⛔ Same rule as mount_cartridge. Search reads this flag, and it defaults to False,
+            #   so without this line a server started with --mount ranks by sign bits alone
+            #   until the first store.
+            state["has_embeddings"] = len(data["embeddings"]) > 0 and data["embeddings"].size > 0
             state["texts"] = data["texts"]
             state["cartridge_name"] = cart["name"]
             state["cartridge_path"] = cart["path"]
